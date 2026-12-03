@@ -3,19 +3,22 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import type { Terminal as RawXtermTerminal } from '@xterm/xterm';
 import { deepStrictEqual, strictEqual } from 'assert';
 import { stub } from 'sinon';
 import { DeferredPromise } from '../../../../../../base/common/async.js';
 import { upcastPartial } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
+import type { ICommandService } from '../../../../../../platform/commands/common/commands.js';
 import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { IDialogService } from '../../../../../../platform/dialogs/common/dialogs.js';
 import { TestDialogService } from '../../../../../../platform/dialogs/test/common/testDialogService.js';
 import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { TerminalSettingId } from '../../../../../../platform/terminal/common/terminal.js';
-import { ITerminalContributionContext } from '../../../../terminal/browser/terminalExtensions.js';
-import { ProcessState } from '../../../../terminal/common/terminal.js';
+import type { ITerminalInstance, IXtermTerminal } from '../../../../terminal/browser/terminal.js';
+import type { ITerminalContributionContext } from '../../../../terminal/browser/terminalExtensions.js';
+import { type ITerminalProcessManager, ProcessState } from '../../../../terminal/common/terminal.js';
 import { TerminalClipboardContribution } from '../../browser/terminal.clipboard.contribution.js';
 import { shouldPasteTerminalText } from '../../browser/terminalClipboard.js';
 import { TERMINAL_CLEANUP_PASTE_SESSION_COMMAND, TERMINAL_PASTE_IMAGE_COMMAND } from '../../common/terminalImagePaste.js';
@@ -28,19 +31,20 @@ suite('TerminalClipboard', function () {
 			const pasted = new DeferredPromise<void>();
 			const executeCommand = stub().resolves({ path: '/tmp/paste.png' });
 			const context = upcastPartial<ITerminalContributionContext>({
-				instance: upcastPartial({
+				instance: upcastPartial<ITerminalInstance>({
 					instanceId: 1,
 					focus() { },
 					async preparePathForShell(path) { return path; },
 					sendText() { return pasted.complete(); }
 				}),
-				processManager: upcastPartial({ processState })
+				processManager: upcastPartial<ITerminalProcessManager>({ processState })
 			});
 			const contribution = store.add(new TerminalClipboardContribution(context,
 				upcastPartial({}), upcastPartial({}), upcastPartial({}), upcastPartial({}), upcastPartial({}),
-				upcastPartial({ executeCommand })));
+				upcastPartial<ICommandService>({ executeCommand })));
 			const element = document.createElement('div');
-			contribution.xtermOpen(upcastPartial({ raw: upcastPartial({ element }) }));
+			const raw = upcastPartial<RawXtermTerminal>({ element });
+			contribution.xtermOpen(upcastPartial<IXtermTerminal & { raw: RawXtermTerminal }>({ raw }));
 			const clipboardData = new DataTransfer();
 			clipboardData.items.add(new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])], 'shot.png', { type: 'image/png' }));
 			element.dispatchEvent(new ClipboardEvent('paste', { clipboardData }));
