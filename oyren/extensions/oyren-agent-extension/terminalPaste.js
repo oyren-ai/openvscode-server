@@ -64,6 +64,15 @@ function directoryIdentity(st) {
   return `${st.dev}:${st.ino}\n`
 }
 
+// Cleanup in another extension host can remove an entry between its stat and the next operation.
+function ifPresent(operation) {
+  try {
+    return operation()
+  } catch (err) {
+    if (err.code !== "ENOENT") throw err
+  }
+}
+
 function managedDir(dir, uid) {
   const st = fs.lstatSync(dir, { throwIfNoEntry: false })
   if (!st?.isDirectory() || st.uid !== uid || (st.mode & 0o777) !== 0o700) return false
@@ -71,7 +80,7 @@ function managedDir(dir, uid) {
   const marker = fs.lstatSync(markerPath, { throwIfNoEntry: false })
   const identity = directoryIdentity(st)
   return marker?.isFile() && marker.uid === uid && (marker.mode & 0o777) === 0o600
-    && marker.size === identity.length && fs.readFileSync(markerPath, "utf8") === identity
+    && marker.size === identity.length && ifPresent(() => fs.readFileSync(markerPath, "utf8")) === identity
 }
 
 function createManagedDir(dir, uid) {
@@ -98,7 +107,7 @@ function pasteStore(parent, uid, create) {
 
 function pasteFiles(sessionDir, uid) {
   const files = []
-  for (const name of fs.readdirSync(sessionDir)) {
+  for (const name of ifPresent(() => fs.readdirSync(sessionDir)) ?? []) {
     if (!PASTE_FILE_RE.test(name)) continue
     const filePath = path.join(sessionDir, name)
     const st = fs.lstatSync(filePath, { throwIfNoEntry: false })
@@ -114,26 +123,30 @@ function unlinkPaste({ filePath, stat }, uid) {
   if (pasteStore(path.dirname(store), uid, false) !== store || !managedDir(sessionDir, uid)) return false
   const current = fs.lstatSync(filePath, { throwIfNoEntry: false })
   if (!current?.isFile() || current.uid !== uid || current.dev !== stat.dev || current.ino !== stat.ino) return false
-  fs.unlinkSync(filePath)
-  return true
+  return ifPresent(() => {
+    fs.unlinkSync(filePath)
+    return true
+  }) ?? false
 }
 
 function removeEmptySession(sessionDir, uid) {
   if (!managedDir(sessionDir, uid)) return false
-  const entries = fs.readdirSync(sessionDir)
-  if (entries.length !== 1 || entries[0] !== OWNER_MARKER) return false
-  const original = fs.lstatSync(sessionDir)
+  const entries = ifPresent(() => fs.readdirSync(sessionDir))
+  if (entries?.length !== 1 || entries[0] !== OWNER_MARKER) return false
+  const original = fs.lstatSync(sessionDir, { throwIfNoEntry: false })
+  if (!original) return false
   const marker = path.join(sessionDir, OWNER_MARKER)
-  fs.unlinkSync(marker)
   try {
+    fs.unlinkSync(marker)
     fs.rmdirSync(sessionDir)
     return true
   } catch (err) {
+    if (err.code === "ENOENT") return false
     // A second extension host can finish writing a paste between the listing and rmdir.
     if (err.code !== "ENOTEMPTY") throw err
     const current = fs.lstatSync(sessionDir, { throwIfNoEntry: false })
     if (current?.dev === original.dev && current.ino === original.ino) {
-      fs.writeFileSync(marker, directoryIdentity(original), { flag: "wx", mode: 0o600 })
+      ifPresent(() => fs.writeFileSync(marker, directoryIdentity(original), { flag: "wx", mode: 0o600 }))
     }
     return false
   }
@@ -159,10 +172,11 @@ function prunePasteDir(store, uid, { ttlMs, maxFiles, maxBytes, incomingBytes, n
   let count = files.length
   for (const file of files) {
     if (count + 1 <= maxFiles && totalBytes + incomingBytes <= maxBytes) break
-    if (unlinkPaste(file, uid)) {
+    const removed = unlinkPaste(file, uid)
+    if (removed || !fs.lstatSync(file.filePath, { throwIfNoEntry: false })) {
       count--
       totalBytes -= file.stat.size
-      removeEmptySession(path.dirname(file.filePath), uid)
+      if (removed) removeEmptySession(path.dirname(file.filePath), uid)
     }
   }
   if (count + 1 > maxFiles || totalBytes + incomingBytes > maxBytes) return "paste storage quota exceeded"
