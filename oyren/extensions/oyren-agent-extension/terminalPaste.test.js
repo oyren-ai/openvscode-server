@@ -51,7 +51,10 @@ test("writes the image 0600 into a 0700 per-session subdirectory and returns its
   assert.ok(res.path, `expected a path, got ${JSON.stringify(res)}`)
   assert.ok(path.isAbsolute(res.path))
   const sessionDir = path.dirname(res.path)
-  assert.strictEqual(sessionDir, path.join(dir, SESSION_A))
+  assert.strictEqual(path.basename(sessionDir), SESSION_A)
+  const store = path.dirname(sessionDir)
+  assert.strictEqual(path.dirname(store), dir)
+  assert.strictEqual(mode(store), 0o700)
   assert.match(path.basename(res.path), /^paste-[0-9a-f]{32}\.png$/)
   assert.deepStrictEqual(fs.readFileSync(res.path), PNG)
   assert.strictEqual(mode(res.path), 0o600)
@@ -64,7 +67,7 @@ test("assigns an unguessable 0700 session subdirectory when sessionId is omitted
   const res = saveTerminalPaste({ base64: PNG.toString("base64"), mime: "image/png" }, { dir })
   assert.ok(res.path)
   const sessionDir = path.dirname(res.path)
-  assert.strictEqual(path.dirname(sessionDir), dir)
+  assert.strictEqual(path.dirname(path.dirname(sessionDir)), dir)
   assert.match(path.basename(sessionDir), /^[0-9a-f]{32}$/)
   assert.strictEqual(mode(sessionDir), 0o700)
 })
@@ -90,7 +93,8 @@ test("each paste gets its own file", (t) => {
   const a = saveTerminalPaste({ base64: PNG.toString("base64"), sessionId: SESSION_A }, { dir }).path
   const b = saveTerminalPaste({ base64: PNG.toString("base64"), sessionId: SESSION_A }, { dir }).path
   assert.notStrictEqual(a, b)
-  assert.strictEqual(fs.readdirSync(path.join(dir, SESSION_A)).length, 2)
+  assert.ok(fs.existsSync(a))
+  assert.ok(fs.existsSync(b))
 })
 
 test("rejects SVG and other non-image payloads, whatever mime the client claims", (t) => {
@@ -125,7 +129,8 @@ test("ignores any path or name the client sends", (t) => {
   const root = tmpRoot(t)
   const dir = path.join(root, "pastes")
   const res = saveTerminalPaste({ base64: PNG.toString("base64"), sessionId: SESSION_A, path: path.join(root, "evil.png"), name: "../../evil.png", dir: root }, { dir })
-  assert.strictEqual(path.dirname(res.path), path.join(dir, SESSION_A))
+  assert.strictEqual(path.basename(path.dirname(res.path)), SESSION_A)
+  assert.strictEqual(path.dirname(path.dirname(path.dirname(res.path))), dir)
   assert.ok(!fs.existsSync(path.join(root, "evil.png")))
 })
 
@@ -147,6 +152,7 @@ test("sweeping preserves root files, unowned session directories and unrelated f
   fs.mkdirSync(otherSession, { mode: 0o700 })
   const keep = [
     path.join(dir, "notes.txt"),
+    path.join(path.dirname(path.dirname(first)), path.basename(first)),
     path.join(otherSession, path.basename(first)),
     path.join(path.dirname(first), "keep.png"),
   ]
@@ -188,6 +194,46 @@ test("an expiry timer skips a session directory that has been replaced", async (
   assert.strictEqual(fs.readFileSync(first, "utf8"), "keep")
 })
 
+test("a sweep leaves an empty marked session available for its first write", (t) => {
+  const dir = path.join(tmpRoot(t), "pastes")
+  const first = saveTerminalPaste({ base64: PNG.toString("base64"), sessionId: SESSION_A }, { dir }).path
+  fs.unlinkSync(first)
+  const session = path.dirname(first)
+  const second = saveTerminalPaste({ base64: PNG.toString("base64"), sessionId: SESSION_B }, { dir })
+  assert.ok(second.path)
+  assert.ok(fs.existsSync(session))
+})
+
+test("quota eviction rechecks a candidate if the file changed after the directory scan", (t) => {
+  const root = tmpRoot(t)
+  const dir = path.join(root, "pastes")
+  const first = saveTerminalPaste({ base64: PNG.toString("base64"), sessionId: SESSION_A }, { dir }).path
+  const lstat = fs.lstatSync
+  let changed = false
+  t.mock.method(fs, "lstatSync", (file, ...args) => {
+    const result = lstat(file, ...args)
+    if (file === first && !changed) {
+      fs.renameSync(first, path.join(root, "old"))
+      fs.writeFileSync(first, "replacement")
+      changed = true
+    }
+    return result
+  })
+  const result = saveTerminalPaste({ base64: PNG.toString("base64"), sessionId: SESSION_B }, { dir, maxFiles: 1 })
+  assert.ok(changed)
+  assert.strictEqual(fs.readFileSync(first, "utf8"), "replacement")
+  assert.match(result.error, /quota/i)
+})
+
+test("a copy of a session does not inherit its ownership marker", (t) => {
+  const dir = path.join(tmpRoot(t), "pastes")
+  const first = saveTerminalPaste({ base64: PNG.toString("base64"), sessionId: SESSION_A }, { dir }).path
+  const copy = path.join(path.dirname(path.dirname(first)), SESSION_B)
+  fs.cpSync(path.dirname(first), copy, { recursive: true })
+  assert.deepStrictEqual(cleanupPasteSession({ sessionId: SESSION_B }, { dir }), { removed: false })
+  assert.deepStrictEqual(fs.readFileSync(path.join(copy, path.basename(first))), PNG)
+})
+
 test("refuses a paste directory or session subdirectory that is a symlink", (t) => {
   const root = tmpRoot(t)
   const target = path.join(root, "elsewhere")
@@ -200,7 +246,9 @@ test("refuses a paste directory or session subdirectory that is a symlink", (t) 
 
   fs.unlinkSync(dir)
   fs.mkdirSync(dir, { mode: 0o700 })
-  fs.symlinkSync(target, path.join(dir, SESSION_A))
+  const baseline = saveTerminalPaste({ base64: PNG.toString("base64"), sessionId: SESSION_B }, { dir })
+  const store = path.dirname(path.dirname(baseline.path))
+  fs.symlinkSync(target, path.join(store, SESSION_A))
   const resSub = saveTerminalPaste({ base64: PNG.toString("base64"), sessionId: SESSION_A }, { dir })
   assert.ok(resSub.error)
   assert.strictEqual(fs.readdirSync(target).length, 0)
@@ -224,7 +272,7 @@ test("prunes expired files and empty session directories past TTL, and timer del
   // Next paste at t=10_000 (5000ms > ttlMs=1000ms) prunes the expired file and its empty session dir.
   const second = saveTerminalPaste({ base64: PNG.toString("base64"), sessionId: SESSION_B }, { dir, ttlMs: 1000, now: 10_000 }).path
   assert.ok(!fs.existsSync(first))
-  assert.ok(!fs.existsSync(path.join(dir, SESSION_A)))
+  assert.ok(!fs.existsSync(path.dirname(first)))
   assert.ok(fs.existsSync(second))
 
   // Timer-driven cleanup removes a file automatically when scheduleCleanup is enabled.
@@ -266,7 +314,7 @@ test("cleanupPasteSession removes only the closed terminal's session directory",
   const res = cleanupPasteSession({ sessionId: SESSION_A }, { dir })
   assert.strictEqual(res.removed, true)
   assert.ok(!fs.existsSync(a))
-  assert.ok(!fs.existsSync(path.join(dir, SESSION_A)))
+  assert.ok(!fs.existsSync(path.dirname(a)))
   assert.ok(fs.existsSync(b))
 
   // Rejects invalid session ids without touching remaining sessions.
@@ -295,7 +343,8 @@ test("registerTerminalPaste wires both paste and session-cleanup commands", asyn
   assert.strictEqual(typeof registered[PASTE_IMAGE_COMMAND], "function")
   assert.strictEqual(typeof registered[CLEANUP_PASTE_SESSION_COMMAND], "function")
   const res = await registered[PASTE_IMAGE_COMMAND]({ base64: PNG.toString("base64"), mime: "image/png", sessionId: SESSION_A })
-  assert.strictEqual(path.dirname(res.path), path.join(dir, SESSION_A))
+  assert.strictEqual(path.basename(path.dirname(res.path)), SESSION_A)
+  assert.strictEqual(path.dirname(path.dirname(path.dirname(res.path))), dir)
   const clean = await registered[CLEANUP_PASTE_SESSION_COMMAND]({ sessionId: SESSION_A })
   assert.strictEqual(clean.removed, true)
   assert.ok(!fs.existsSync(res.path))

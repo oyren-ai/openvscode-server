@@ -18,7 +18,7 @@ import { TerminalSettingId } from '../../../../../platform/terminal/common/termi
 import { isLinux, isMacintosh } from '../../../../../base/common/platform.js';
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
 import { registerActiveInstanceAction, registerActiveXtermAction } from '../../../terminal/browser/terminalActions.js';
-import { TerminalCommandId } from '../../../terminal/common/terminal.js';
+import { ProcessState, TerminalCommandId } from '../../../terminal/common/terminal.js';
 import { localize2 } from '../../../../../nls.js';
 import { ContextKeyExpr } from '../../../../../platform/contextkey/common/contextkey.js';
 import { TerminalContextKeys } from '../../../terminal/common/terminalContextKey.js';
@@ -63,7 +63,10 @@ export class TerminalClipboardContribution extends Disposable implements ITermin
 	) {
 		super();
 		this._register(toDisposable(() => {
-			if (this._hasPastedImage) {
+			// A window reload disposes the contribution after detaching the still-running shell.
+			// Its pasted paths remain usable until the extension's normal expiry or quota cleanup.
+			const state = this._ctx.processManager.processState;
+			if (this._hasPastedImage && (state === ProcessState.KilledByUser || state === ProcessState.KilledByProcess || state === ProcessState.KilledDuringLaunch)) {
 				this._commandService.executeCommand(TERMINAL_CLEANUP_PASTE_SESSION_COMMAND, { sessionId: this._pasteSessionId }).then(undefined, () => { });
 			}
 		}));
