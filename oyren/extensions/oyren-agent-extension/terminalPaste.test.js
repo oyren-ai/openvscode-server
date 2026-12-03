@@ -225,6 +225,60 @@ test("quota eviction rechecks a candidate if the file changed after the director
   assert.match(result.error, /quota/i)
 })
 
+test("a paste continues when another window has already evicted the quota candidate", (t) => {
+  const dir = path.join(tmpRoot(t), "pastes")
+  const first = saveTerminalPaste({ base64: PNG.toString("base64"), sessionId: SESSION_A }, { dir }).path
+  const unlink = fs.unlinkSync
+  let evicted = false
+  t.mock.method(fs, "unlinkSync", (file) => {
+    if (file === first && !evicted) {
+      unlink(first)
+      evicted = true
+    }
+    return unlink(file)
+  })
+  const second = saveTerminalPaste({ base64: PNG.toString("base64"), sessionId: SESSION_B }, { dir, maxFiles: 1 })
+  assert.ok(evicted)
+  assert.ok(second.path, second.error)
+  assert.deepStrictEqual(fs.readFileSync(second.path), PNG)
+})
+
+test("a sweep continues when another window closes a session before it can be listed", (t) => {
+  const dir = path.join(tmpRoot(t), "pastes")
+  const first = saveTerminalPaste({ base64: PNG.toString("base64"), sessionId: SESSION_A }, { dir }).path
+  const session = path.dirname(first)
+  const readdir = fs.readdirSync
+  let closed = false
+  t.mock.method(fs, "readdirSync", (directory, ...args) => {
+    if (directory === session && !closed) {
+      closed = true
+      assert.deepStrictEqual(cleanupPasteSession({ sessionId: SESSION_A }, { dir }), { removed: true })
+    }
+    return readdir(directory, ...args)
+  })
+  const second = saveTerminalPaste({ base64: PNG.toString("base64"), sessionId: SESSION_B }, { dir, maxFiles: 1 })
+  assert.ok(closed)
+  assert.ok(second.path, second.error)
+})
+
+test("a sweep continues when another window finishes removing the empty session", (t) => {
+  const dir = path.join(tmpRoot(t), "pastes")
+  const first = saveTerminalPaste({ base64: PNG.toString("base64"), sessionId: SESSION_A }, { dir }).path
+  const session = path.dirname(first)
+  const unlink = fs.unlinkSync
+  let closed = false
+  t.mock.method(fs, "unlinkSync", (file) => {
+    if (path.dirname(file) === session && file !== first && !closed) {
+      closed = true
+      assert.deepStrictEqual(cleanupPasteSession({ sessionId: SESSION_A }, { dir }), { removed: true })
+    }
+    return unlink(file)
+  })
+  const second = saveTerminalPaste({ base64: PNG.toString("base64"), sessionId: SESSION_B }, { dir, maxFiles: 1 })
+  assert.ok(closed)
+  assert.ok(second.path, second.error)
+})
+
 test("a copy of a session does not inherit its ownership marker", (t) => {
   const dir = path.join(tmpRoot(t), "pastes")
   const first = saveTerminalPaste({ base64: PNG.toString("base64"), sessionId: SESSION_A }, { dir }).path
