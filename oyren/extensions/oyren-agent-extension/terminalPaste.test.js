@@ -129,13 +129,63 @@ test("ignores any path or name the client sends", (t) => {
   assert.ok(!fs.existsSync(path.join(root, "evil.png")))
 })
 
-test("tightens an existing group/world-readable directory to 0700", (t) => {
+test("uses a private child without changing permissions on an existing configured directory", (t) => {
   const dir = path.join(tmpRoot(t), "pastes")
   fs.mkdirSync(dir, { mode: 0o755 })
   fs.chmodSync(dir, 0o755)
-  assert.ok(saveTerminalPaste({ base64: PNG.toString("base64"), sessionId: SESSION_A }, { dir }).path)
-  assert.strictEqual(mode(dir), 0o700)
-  assert.strictEqual(mode(path.join(dir, SESSION_A)), 0o700)
+  const paste = saveTerminalPaste({ base64: PNG.toString("base64"), sessionId: SESSION_A }, { dir })
+  assert.ok(paste.path)
+  assert.strictEqual(mode(dir), 0o755)
+  assert.strictEqual(mode(path.dirname(paste.path)), 0o700)
+})
+
+test("sweeping preserves root files, unowned session directories and unrelated files alongside a paste", (t) => {
+  const dir = path.join(tmpRoot(t), "pastes")
+  const args = { base64: PNG.toString("base64"), sessionId: SESSION_A }
+  const first = saveTerminalPaste(args, { dir }).path
+  const otherSession = path.join(path.dirname(path.dirname(first)), SESSION_B)
+  fs.mkdirSync(otherSession, { mode: 0o700 })
+  const keep = [
+    path.join(dir, "notes.txt"),
+    path.join(otherSession, path.basename(first)),
+    path.join(path.dirname(first), "keep.png"),
+  ]
+  for (const file of keep) {
+    fs.writeFileSync(file, "keep")
+    fs.utimesSync(file, 1, 1)
+  }
+  const second = saveTerminalPaste(args, { dir, maxFiles: 1 })
+  assert.ok(second.path)
+  assert.ok(!fs.existsSync(first), "the old paste was evicted")
+  for (const file of keep) assert.strictEqual(fs.readFileSync(file, "utf8"), "keep")
+})
+
+test("closing a session removes only its paste files and leaves unknown session directories alone", (t) => {
+  const dir = path.join(tmpRoot(t), "pastes")
+  const first = saveTerminalPaste({ base64: PNG.toString("base64"), sessionId: SESSION_A }, { dir }).path
+  const keep = path.join(path.dirname(first), "notes.txt")
+  fs.writeFileSync(keep, "keep")
+  const otherSession = path.join(path.dirname(path.dirname(first)), SESSION_B)
+  fs.mkdirSync(otherSession, { mode: 0o700 })
+  const other = path.join(otherSession, path.basename(first))
+  fs.writeFileSync(other, "keep")
+  cleanupPasteSession({ sessionId: SESSION_B }, { dir })
+  cleanupPasteSession({ sessionId: SESSION_A }, { dir })
+  assert.ok(!fs.existsSync(first))
+  assert.strictEqual(fs.readFileSync(keep, "utf8"), "keep")
+  assert.strictEqual(fs.readFileSync(other, "utf8"), "keep")
+})
+
+test("an expiry timer skips a session directory that has been replaced", async (t) => {
+  const root = tmpRoot(t)
+  const dir = path.join(root, "pastes")
+  const first = saveTerminalPaste({ base64: PNG.toString("base64"), sessionId: SESSION_A }, { dir, ttlMs: 30, scheduleCleanup: true }).path
+  const session = path.dirname(first)
+  fs.renameSync(session, path.join(root, "moved"))
+  fs.mkdirSync(session, { mode: 0o700 })
+  fs.writeFileSync(first, "keep")
+  await new Promise((resolve) => setTimeout(resolve, 70))
+  assert.strictEqual(fs.readFileSync(first, "utf8"), "keep")
 })
 
 test("refuses a paste directory or session subdirectory that is a symlink", (t) => {
