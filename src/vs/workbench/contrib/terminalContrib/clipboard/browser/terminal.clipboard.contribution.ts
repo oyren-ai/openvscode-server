@@ -30,6 +30,7 @@ import { generateUuid } from '../../../../../base/common/uuid.js';
 import * as dom from '../../../../../base/browser/dom.js';
 import { mainWindow } from '../../../../../base/browser/window.js';
 import { ICommandService } from '../../../../../platform/commands/common/commands.js';
+import { ILifecycleService } from '../../../../services/lifecycle/common/lifecycle.js';
 import { getPastedImageFile, IPastedImageFile, ITerminalImagePasteHost, pasteImageFileIntoTerminal, pasteImageIntoTerminal, TERMINAL_CLEANUP_PASTE_SESSION_COMMAND, TerminalImagePasteResult } from '../common/terminalImagePaste.js';
 
 // #region Terminal Contributions
@@ -60,13 +61,16 @@ export class TerminalClipboardContribution extends Disposable implements ITermin
 		@INotificationService private readonly _notificationService: INotificationService,
 		@ITerminalConfigurationService private readonly _terminalConfigurationService: ITerminalConfigurationService,
 		@ICommandService private readonly _commandService: ICommandService,
+		@ILifecycleService private readonly _lifecycleService: ILifecycleService,
 	) {
 		super();
 		this._register(toDisposable(() => {
-			// A window reload disposes the contribution after detaching the still-running shell.
-			// Its pasted paths remain usable until the extension's normal expiry or quota cleanup.
+			// Web unload marks even a reloaded terminal as killed. Leave its pastes to normal expiry.
+			if (!this._hasPastedImage || this._lifecycleService.willShutdown) {
+				return;
+			}
 			const state = this._ctx.processManager.processState;
-			if (this._hasPastedImage && (state === ProcessState.KilledByUser || state === ProcessState.KilledByProcess || state === ProcessState.KilledDuringLaunch)) {
+			if (state === ProcessState.KilledByUser || state === ProcessState.KilledByProcess || state === ProcessState.KilledDuringLaunch) {
 				this._commandService.executeCommand(TERMINAL_CLEANUP_PASTE_SESSION_COMMAND, { sessionId: this._pasteSessionId }).then(undefined, () => { });
 			}
 		}));

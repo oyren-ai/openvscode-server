@@ -13,8 +13,8 @@
 // - Every process in a Codespace sandbox (including the terminal shell and Claude Code) runs as the
 //   same Unix UID, so 0700/0600 file modes isolate against other OS users, not same-UID processes.
 // - Each terminal instance passes its own unguessable 128-bit `sessionId` and calls
-//   TERMINAL_CLEANUP_PASTE_SESSION_COMMAND when disposed after the shell exits. A window reload
-//   can detach a live shell; its pasted files remain subject to the extension's TTL and quotas.
+//   TERMINAL_CLEANUP_PASTE_SESSION_COMMAND when the shell exits during normal workbench operation. During shutdown,
+//   including browser reload, pasted files remain subject to the extension's TTL and quotas.
 // - Keep TERMINAL_PASTE_IMAGE_MAX_BYTES and sniffImageMime in sync with MAX_PASTE_BYTES and
 //   sniffImageType in oyren/extensions/oyren-agent-extension/terminalPaste.js.
 
