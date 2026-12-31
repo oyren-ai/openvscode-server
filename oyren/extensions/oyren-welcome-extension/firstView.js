@@ -89,12 +89,15 @@ function isFile(file) {
 }
 
 /**
- * Whether the window still holds exactly what this view opened: index.html alone in column one and the
- * Preview alone in column two. Only then is the layout ours to change. A tab somebody opened, moved or
- * closed in the meantime is theirs, and so is everything beside it.
+ * Whether the editor still holds exactly what this view opened: two columns in all, a tab that shows the
+ * file at index.html's path and no other file alone in column one, and the Preview alone in column two. Only
+ * then is the layout ours to change. A tab somebody opened, moved or closed in the meantime is theirs, and so
+ * is everything beside it. (The file is known by its path: another showing of that same file, such as a
+ * revision of it, counts as the file.)
  */
 function stillAsOpened(api, index) {
-  const groups = api.tabGroups.all.filter((group) => group.tabs.length)
+  // All the editor's columns, of every window, and empty ones too: this view's are two, and both hold a tab.
+  const groups = api.tabGroups.all
   if (groups.length !== 2) return false
   const tabsIn = (column) => groups.find((group) => group.viewColumn === column)?.tabs ?? []
   const code = tabsIn(COLUMN_ONE)
@@ -129,13 +132,13 @@ function sideBySide(layout) {
  * editor area is still exactly what the first view opened: the two tabs, each alone in its column
  * (stillAsOpened), and the columns side by side and of one width (sideBySide), which the tabs' numbers do
  * not show: a Preview dragged below index.html, or into a window of its own, is in a "second" group too. The
- * tabs are looked at again after the editor has answered. With a limit on open tabs nothing is done: a tab
- * that is opened could close another.
+ * tabs and the limit on open tabs are looked at again after the editor has answered. With such a limit nothing
+ * is done: a tab that is opened could close another.
  */
 async function oneColumn(api, panel, index) {
   if (api.tabLimit() || !stillAsOpened(api, index)) return
   const layout = await api.executeCommand("vscode.getEditorLayout")
-  if (!sideBySide(layout) || !stillAsOpened(api, index)) return
+  if (api.tabLimit() || !sideBySide(layout) || !stillAsOpened(api, index)) return
   openFramedPage(api, "preview", COLUMN_ONE)
   panel.dispose()
 }
