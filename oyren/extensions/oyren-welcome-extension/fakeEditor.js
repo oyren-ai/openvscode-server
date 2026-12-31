@@ -1,7 +1,8 @@
 // For the tests: the slice of the editor that the start and the first views use (startup.js apiFrom),
 // faked. Its tab model grows with showTextDocument and createPanel and shrinks with closeTabs, every
 // call is logged in order, and its clock moves only when something sleeps. A panel that is closed takes its
-// tab with it, and a column left empty goes, as the editor closes it.
+// tab with it, and a column left empty goes, as the editor closes it (the first column stays, as the
+// editor always keeps one).
 const path = require("path")
 
 const fileUri = (file) => ({ scheme: "file", fsPath: file, path: file })
@@ -27,6 +28,10 @@ function fakeEditor({ folder = null, tabs = [], extensions = [], commands = {} }
   const latches = new Map()
   let clock = Date.UTC(2027, 0, 1)
 
+  const dropEmptied = () => {
+    for (let at = groups.length - 1; at > 0; at--) if (!groups[at].tabs.length) groups.splice(at, 1)
+  }
+
   const addTab = (viewColumn, tab) => {
     let group = groups.find((candidate) => candidate.viewColumn === viewColumn)
     if (!group) groups.push((group = { viewColumn, tabs: [] }))
@@ -45,6 +50,7 @@ function fakeEditor({ folder = null, tabs = [], extensions = [], commands = {} }
     closeTabs: async (closed) => {
       calls.push(["close", ...closed.map((tab) => tab.label)])
       for (const group of groups) group.tabs = group.tabs.filter((tab) => !closed.includes(tab))
+      dropEmptied()
     },
     showTextDocument: async (uri, options) => {
       calls.push(["show", uri.fsPath, options.viewColumn, options.preview])
@@ -65,7 +71,7 @@ function fakeEditor({ folder = null, tabs = [], extensions = [], commands = {} }
       panel.dispose = () => {
         panel.disposed = true
         for (const group of groups) group.tabs = group.tabs.filter((other) => other !== tab)
-        for (let at = groups.length - 1; at > 0; at--) if (!groups[at].tabs.length) groups.splice(at, 1)
+        dropEmptied()
       }
       return panel
     },

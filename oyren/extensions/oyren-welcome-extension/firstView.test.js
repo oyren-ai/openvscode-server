@@ -124,7 +124,7 @@ test("the window's width is asked once: a later report, as after a reload in a t
   assert.equal(editor.panels[0].disposed, false)
 })
 
-test("the new Preview does not ask again: one narrow window, one change", async (t) => {
+test("after the change a report from the new tab changes nothing", async (t) => {
   const { editor, start } = starter(t, { tabs: [STOCK] })
   await start()
   editor.panels[0].receive({ type: "width", value: 220 })
@@ -172,18 +172,51 @@ test("with index.html closed, or the Preview closed or in another column, before
   }
 })
 
+// Each part of "exactly what this view opened" on its own, with the other two as they were.
+test("a third column, another file alone in column one, or another tab alone in column two: each keeps everything where it is", async (t) => {
+  const column = (editor, viewColumn) => editor.api.tabGroups.all.find((group) => group.viewColumn === viewColumn)
+  const thirdColumn = async (editor) => editor.addTab(3, userTab("/elsewhere/notes.md"))
+  const otherFileInColumnOne = async (editor) => {
+    await editor.api.closeTabs(column(editor, 1).tabs)
+    editor.addTab(1, userTab("/elsewhere/notes.md"))
+  }
+  // The panel itself is left open and goes on reporting: only the tab in its column is somebody else's.
+  const otherTabInColumnTwo = async (editor) => void column(editor, 2).tabs.splice(0, 1, userTab("/elsewhere/notes.md"))
+  for (const [name, change] of Object.entries({ thirdColumn, otherFileInColumnOne, otherTabInColumnTwo })) {
+    const { editor, start } = starter(t, { tabs: [STOCK] })
+    await start()
+    await change(editor)
+    const before = editor.calls.length
+    const tabs = layout(editor)
+    // Two columns of one tab each stand in every case but the third column's: only the named part differs.
+    if (name !== "thirdColumn") assert.deepEqual(tabs.map(([, labels]) => labels.length), [1, 1], name)
+    editor.panels[0].receive({ type: "width", value: 220 })
+    assert.deepEqual(editor.calls.slice(before), [], name)
+    assert.deepEqual(layout(editor), tabs, name)
+    assert.equal(editor.panels.length, 1, name)
+    assert.equal(editor.panels[0].disposed, false, name)
+  }
+})
+
 test("a new Preview that cannot be opened leaves the first one where it is", async (t) => {
   const logged = []
   t.mock.method(console, "error", (line) => void logged.push(line))
   const { editor, start } = starter(t, { tabs: [STOCK] })
   await start()
   const create = editor.api.createPanel
-  editor.api.createPanel = () => { throw new Error("no panel") }
+  const asked = []
+  editor.api.createPanel = (viewType, title, where) => {
+    asked.push([title, where.viewColumn, where.preserveFocus])
+    throw new Error("no panel")
+  }
   assert.doesNotThrow(() => editor.panels[0].receive({ type: "width", value: 220 }))
   editor.api.createPanel = create
+  // The new tab was really asked for, and it is that failure that was logged.
+  assert.deepEqual(asked, [["Preview", 1, true]])
+  assert.equal(logged.length, 1)
+  assert.match(logged[0], /no panel/)
   assert.equal(editor.panels[0].disposed, false)
   assert.deepEqual(layout(editor), [[1, ["index.html"]], [2, ["Preview"]]])
-  assert.equal(logged.length, 1)
 })
 
 test("with no marker the start is today's, and nothing is written", async (t) => {
