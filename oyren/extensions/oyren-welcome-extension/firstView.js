@@ -3,7 +3,7 @@
 //   A. A starter project: a marker, written just before the editor loads, names the open folder. Its
 //      index.html opens in column one and its Preview (framedPage.js) in column two.
 //   B. The built-in Lean starter with the health check in Basic.lean, not shown before: Basic.lean in
-//      column one, the Infoview, then the "Start here" page in front of it.
+//      column one, the Infoview, then the done file, then the "Start here" page in front of the Infoview.
 // The only files written are the two done files in ~/.oyren, which keep a view from being shown twice.
 const crypto = require("crypto")
 const fs = require("fs")
@@ -208,12 +208,23 @@ async function leanStart(api, home, env) {
   const column = await waitForInfoview(api, proof)
   // Loading Lean takes a while, and a file opened in the meantime is what the person wants to see.
   if (column === null || otherFileTab(api, proof)) return false
+  // The record first, as the starter's marker is claimed first: a page that cannot be recorded would be
+  // shown again at every start, so without the record there is no page.
+  if (!recordShown(doneFile, Math.floor(api.now() / 1000))) return false
   await closeStockWelcome(api)
   openFramedPage(api, "startHere", column === COLUMN_ONE ? COLUMN_TWO : column)
-  fs.mkdirSync(path.dirname(doneFile), { recursive: true })
-  // "wx": only a new file is written, never through a link and never over what is there.
-  fs.writeFileSync(doneFile, `${JSON.stringify({ v: 1, at: Math.floor(api.now() / 1000) })}\n`, { flag: "wx" })
   return true
+}
+
+/** Writes the done file; false when it cannot. Only ever a new file ("wx"): never through a link, never over what is there. */
+function recordShown(doneFile, seconds) {
+  try {
+    fs.mkdirSync(path.dirname(doneFile), { recursive: true })
+    fs.writeFileSync(doneFile, `${JSON.stringify({ v: 1, at: seconds })}\n`, { flag: "wx" })
+    return true
+  } catch {
+    return false
+  }
 }
 
 /** True when a first view was arranged, which takes the welcome page's place. */

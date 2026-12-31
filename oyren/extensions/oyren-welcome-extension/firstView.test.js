@@ -255,7 +255,7 @@ test("the Start here page walks through the health check's own lines of code", (
   assert.deepEqual(shown, code)
 })
 
-test("a new Lean Codespace: Basic.lean, the Infoview, then Start here in front of it, then the done file", async (t) => {
+test("a new Lean Codespace: Basic.lean, the Infoview, the done file, then Start here in front of the Infoview", async (t) => {
   const { basic, done, editor, start } = lean(t, { tabs: [STOCK] })
   const doneWhenShown = []
   const create = editor.api.createPanel
@@ -270,7 +270,7 @@ test("a new Lean Codespace: Basic.lean, the Infoview, then Start here in front o
     ["close", STOCK.label],
     ["panel", "Start here", 2, true],
   ])
-  assert.deepEqual(doneWhenShown, [false])
+  assert.deepEqual(doneWhenShown, [true], "recorded before it is shown")
   assert.ok(fs.existsSync(done))
   assert.match(editor.panels[0].webview.html, /Prove something great\./)
 })
@@ -346,7 +346,25 @@ test("a link where the done file goes keeps the page away, and nothing is writte
   assert.ok(fs.lstatSync(done).isSymbolicLink())
 })
 
-test("the done file is only ever created: what is there when it is written stays as it is", async (t) => {
+test("where the showing cannot be recorded there is no page, at this start and at the next", async (t) => {
+  if (process.getuid?.() === 0) return t.skip("root writes anywhere")
+  const first = lean(t)
+  const folder = path.dirname(first.done)
+  fs.mkdirSync(folder, { recursive: true })
+  fs.chmodSync(folder, 0o500) // can be looked into, cannot be written to
+  try {
+    await first.start()
+    assert.equal(first.editor.panels.length, 0)
+    const next = fakeEditor({ folder: first.root, extensions: [LEAN], commands: { "lean4.displayGoal": () => next.addTab(2, INFOVIEW) } })
+    await startWith(next, { home: first.home, env: {} })
+    assert.equal(next.panels.length, 0)
+    assert.ok(!fs.existsSync(first.done))
+  } finally {
+    fs.chmodSync(folder, 0o700)
+  }
+})
+
+test("the done file is only ever created: what is there when it is written stays as it is, and no page is shown", async (t) => {
   const { done, editor, start } = lean(t, {
     infoview: (fake) => {
       // Something appears where the done file goes while Lean loads, after the gate has looked.
@@ -356,7 +374,7 @@ test("the done file is only ever created: what is there when it is written stays
     },
   })
   await start()
-  assert.equal(editor.panels.length, 1)
+  assert.equal(editor.panels.length, 0)
   assert.equal(fs.readFileSync(done, "utf8"), "somebody else's\n")
 })
 
@@ -525,10 +543,12 @@ test("an Infoview that opened in column one does not get the page on top of Basi
 })
 
 test("a failure in the Lean start is today's start; where the done file's place cannot be looked at, no page is shown", async (t) => {
+  // The record is made before the page: a page that cannot be opened is not tried again at every start.
   const failing = lean(t)
   failing.editor.api.createPanel = () => { throw new Error("no webview") }
   await failing.start()
-  assert.ok(!fs.existsSync(failing.done))
+  assert.ok(fs.existsSync(failing.done))
+  assert.ok(!failing.editor.calls.some(([call]) => call === "open welcome"), "Basic.lean is open, as today")
 
   // With a file where the folder goes, nobody can say that the page was not shown before, and no done file
   // could be written after it: rather no page than one at every start.
