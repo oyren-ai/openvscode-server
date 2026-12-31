@@ -1,0 +1,189 @@
+// The first view of a new Codespace: two layouts, each arranged only when every one of its conditions
+// holds. Otherwise, and on any error (startup.js catches it), the start is unchanged.
+//   A. A starter project: a marker, written just before the editor loads, names the open folder. Its
+//      index.html opens in column one and its Preview (framedPage.js) in column two.
+//   B. The built-in Lean starter with the health check in Basic.lean, not shown before: Basic.lean in
+//      column one, the Infoview, then the "Start here" page in front of it.
+// The only files written are the two done files in ~/.oyren, which keep a view from being shown twice.
+const crypto = require("crypto")
+const fs = require("fs")
+const os = require("os")
+const path = require("path")
+const { isStockWelcome } = require("./startup")
+const { openFramedPage } = require("./framedPage")
+
+const COLUMN_ONE = 1 // vscode.ViewColumn.One
+const COLUMN_TWO = 2
+
+const MARKER_MAX_AGE_S = 10 * 60
+const MARKER_MAX_AHEAD_S = 60
+
+// The sha256 of the health check's LeanProject/Basic.lean: only those exact bytes get the Lean view.
+const HEALTH_CHECK_SHA256 = "7f745236ea1cb33ab608aafcaeadf8cec693a6f6981303e82f1da78973f57fba"
+const LEAN_EXTENSION = "leanprover.lean4"
+const INFOVIEW_VIEW_TYPE = "lean4_infoview" // the tab API puts "mainThreadWebview-" before it
+const INFOVIEW_WAIT_MS = 60_000
+const INFOVIEW_POLL_MS = 500
+
+const allTabs = (api) => api.tabGroups.all.flatMap((group) => group.tabs)
+
+async function closeStockWelcome(api) {
+  const stock = allTabs(api).filter(isStockWelcome)
+  if (stock.length) await api.closeTabs(stock)
+}
+
+const showFile = (api, file) => api.showTextDocument(api.fileUri(file), { viewColumn: COLUMN_ONE, preview: false })
+
+// ---- A: the starter project ----
+
+/** The marker's content, or null unless it is complete, of a version and layout known here. */
+function parseMarker(text) {
+  let marker
+  try {
+    marker = JSON.parse(text)
+  } catch {
+    return null
+  }
+  if (marker?.v !== 1 || marker.layout !== "web-starter" || marker.open !== "index.html") return null
+  if (typeof marker.folder !== "string" || !path.isAbsolute(marker.folder) || !Number.isFinite(marker.at)) return null
+  return marker
+}
+
+/** Renames the marker to its done name, so that it is never read again. False when that cannot be done. */
+function claim(markerFile, doneFile) {
+  try {
+    fs.renameSync(markerFile, doneFile)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/** The same directory, however it is reached. */
+function sameFolder(one, other) {
+  try {
+    return fs.realpathSync(one) === fs.realpathSync(other)
+  } catch {
+    return false
+  }
+}
+
+function isFile(file) {
+  try {
+    return fs.statSync(file).isFile()
+  } catch {
+    return false
+  }
+}
+
+async function webStarter(api, home) {
+  const markerFile = path.join(home, ".oyren", "first-view.json")
+  const doneFile = path.join(home, ".oyren", "first-view.done.json")
+  let text
+  try {
+    text = fs.readFileSync(markerFile, "utf8")
+  } catch {
+    return false // no marker: nothing was asked for
+  }
+  const marker = parseMarker(text)
+  const age = marker && api.now() / 1000 - marker.at
+  if (!marker || age >= MARKER_MAX_AGE_S || age < -MARKER_MAX_AHEAD_S) {
+    claim(markerFile, doneFile) // malformed or stale: set aside
+    return false
+  }
+  const folder = api.folder()
+  if (!folder) return false // the window it names may still open
+  if (!sameFolder(folder, marker.folder)) {
+    claim(markerFile, doneFile)
+    return false
+  }
+  const index = path.join(folder, "index.html")
+  if (!isFile(index) || !allTabs(api).every(isStockWelcome)) return false
+  if (!claim(markerFile, doneFile)) return false
+  await closeStockWelcome(api)
+  await showFile(api, index)
+  openFramedPage(api, "preview", COLUMN_TWO)
+  return true
+}
+
+// ---- B: the new Lean Codespace ----
+
+/**
+ * The built-in Lean starter's Basic.lean when it holds the health check, else null. Which window is the
+ * starter is the Lean starter extension's own test: no repository, ~/workspace/lean, no links.
+ */
+function healthCheckFile(folder, env, home) {
+  if (!folder || env.REPO_FULL_NAME || env.REPO_FULL_NAMES) return null
+  const root = path.join(env.OYREN_WORKSPACE_DIR || path.join(home, "workspace"), "lean")
+  const proof = path.join(root, "LeanProject", "Basic.lean")
+  try {
+    if (fs.realpathSync(folder) !== fs.realpathSync(root)) return null
+    if (fs.lstatSync(root).isSymbolicLink() || fs.lstatSync(path.dirname(proof)).isSymbolicLink()) return null
+    if (!fs.lstatSync(proof).isFile()) return null
+    const digest = crypto.createHash("sha256").update(fs.readFileSync(proof)).digest("hex")
+    return digest === HEALTH_CHECK_SHA256 ? proof : null
+  } catch {
+    return null
+  }
+}
+
+/** A tab on a file other than `proof`: somebody chose to look at something else. */
+function otherFileTab(api, proof) {
+  return allTabs(api).some(({ input }) => {
+    const uri = input?.uri ?? input?.modified
+    return Boolean(uri) && uri.fsPath !== proof
+  })
+}
+
+function infoviewColumn(api) {
+  const holds = (tab) => String(tab.input?.viewType).endsWith(INFOVIEW_VIEW_TYPE)
+  return api.tabGroups.all.find((group) => group.tabs.some(holds))?.viewColumn ?? null
+}
+
+/**
+ * Asks for the Infoview with the command the Lean card uses until its tab is there; null when none came
+ * within a minute. The command is not registered until the Lean extension has loaded Lean, and it resolves
+ * before the tab exists, so the tab is what is waited for. One ask at a time: none may land after our page.
+ */
+async function waitForInfoview(api) {
+  const deadline = api.now() + INFOVIEW_WAIT_MS
+  let asking = false
+  const ask = async () => {
+    asking = true
+    try {
+      await api.executeCommand("lean4.displayGoal")
+    } catch {
+      // not registered yet
+    } finally {
+      asking = false
+    }
+  }
+  for (;;) {
+    const column = infoviewColumn(api)
+    if ((column !== null && !asking) || api.now() >= deadline) return column
+    if (column === null && !asking) void ask()
+    await api.sleep(INFOVIEW_POLL_MS)
+  }
+}
+
+async function leanStart(api, home, env) {
+  const doneFile = path.join(home, ".oyren", "lean-start.done")
+  const proof = healthCheckFile(api.folder(), env, home)
+  if (!proof || fs.existsSync(doneFile) || otherFileTab(api, proof) || !api.hasExtension(LEAN_EXTENSION)) return false
+  await showFile(api, proof)
+  const column = await waitForInfoview(api)
+  // Loading Lean takes a while, and a file opened in the meantime is what the person wants to see.
+  if (column === null || otherFileTab(api, proof)) return false
+  await closeStockWelcome(api)
+  openFramedPage(api, "startHere", column === COLUMN_ONE ? COLUMN_TWO : column)
+  fs.mkdirSync(path.dirname(doneFile), { recursive: true })
+  fs.writeFileSync(doneFile, `${JSON.stringify({ v: 1, at: Math.floor(api.now() / 1000) })}\n`)
+  return true
+}
+
+/** True when a first view was arranged, which takes the welcome page's place. */
+async function firstView(api, { home = os.homedir(), env = process.env } = {}) {
+  return (await webStarter(api, home)) || leanStart(api, home, env)
+}
+
+module.exports = { firstView, HEALTH_CHECK_SHA256 }

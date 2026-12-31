@@ -99,6 +99,40 @@ test("a restored welcome page counts as the user's: no second copy, and nothing 
   assert.ok(!calls.some(([command]) => command === "close" || command === "open welcome"))
 })
 
+test("the first view step runs after the side bar and before the welcome page, whose place a shown view takes", async () => {
+  for (const shown of [false, true]) {
+    const fake = fakeApi({ extensions: [CLAUDE] })
+    const step = async (api) => {
+      assert.equal(api, fake.api)
+      fake.calls.push(["first view"])
+      return shown
+    }
+    await runStartup(fake.api, async () => void fake.calls.push(["open welcome"]), step)
+    assert.deepEqual(fake.calls, [
+      ["setContext", "chatSetupHidden", true],
+      ["workbench.view.extension.claude-sidebar-secondary"],
+      ["first view"],
+      ...(shown ? [] : [["open welcome"]]),
+    ])
+  }
+})
+
+test("an error from the first view step, thrown or rejected, leaves today's start", async () => {
+  for (const step of [() => { throw new Error("thrown") }, async () => { throw new Error("rejected") }]) {
+    const fake = fakeApi()
+    await runStartup(fake.api, async () => void fake.calls.push(["open welcome"]), step)
+    assert.deepEqual(fake.calls, [["setContext", "chatSetupHidden", true], ["open welcome"]])
+  }
+})
+
+test("the first view looks at the window's one folder", () => {
+  const folderOf = (folders) => apiFrom({ window: {}, workspace: { workspaceFolders: folders } }, {}).folder()
+  const folder = (fsPath) => ({ uri: { fsPath } })
+  assert.equal(folderOf([folder("/home/oyren/workspace")]), "/home/oyren/workspace")
+  assert.equal(folderOf(undefined), null)
+  assert.equal(folderOf([folder("/a"), folder("/b")]), null)
+})
+
 // The fakes above hand in agentChatEnabled, so this is the one place that ties the setting the start
 // reads to the agent extension's own: renamed there, a chat turned back on would still be hidden here.
 test("the start reads the agent extension's switch, under the agent extension's spelling", () => {

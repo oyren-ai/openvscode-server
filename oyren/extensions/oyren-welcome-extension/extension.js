@@ -4,6 +4,8 @@ const { handleMessage } = require("./messages")
 const { pageModel, localResourceRoots } = require("./pageModel")
 const { renderPage } = require("./page")
 const { LEAN_INFOVIEW_COMMAND, showLeanInfoview } = require("./lean")
+const { firstView } = require("./firstView")
+const { restoreFramedPages } = require("./framedPage")
 
 /**
  * The Codespace's welcome page (owner, 2026-11-27): this Codespace's facts and every app in it, in
@@ -32,8 +34,9 @@ function activate(context) {
       if (event.affectsConfiguration(AGENT_CHAT_SETTING)) void hideBuiltInChat(api)
       if (event.affectsConfiguration("oyren.welcome.showOnStartup") && panel) sendShowOnStartup(api, panel)
     }),
+    ...restoreFramedPages(api),
   )
-  runStartup(api, async () => show()).catch((err) => console.error(`oyren-welcome: start failed: ${err && err.message}`))
+  runStartup(api, async () => show(), firstView).catch((err) => console.error(`oyren-welcome: start failed: ${err && err.message}`))
 }
 
 function options(context) {

@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#0a0a0a">
+<title>Prove something great</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --accent: #c8ff00;
+    --background: #0a0a0a;
+    --text: #fcfcfe;
+    --quiet: #9fa1a3;
+    --line: rgb(252 252 254 / 0.08);
+    --fill: rgb(252 252 254 / 0.031);
+    --mono: "Roboto Mono", "Cascadia Code", Consolas, Menlo, "Ubuntu Sans Mono", monospace;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: var(--background);
+    color: var(--text);
+    font: 15px/1.55 Inter, "Segoe UI", "Ubuntu Sans", system-ui, sans-serif;
+  }
+  main { max-width: 700px; margin: 0 auto; padding: clamp(20px, 6vw, 48px); }
+  .mark { display: block; margin-bottom: 28px; }
+  h1 { font-size: clamp(36px, 8vw, 60px); font-weight: 800; line-height: 1.02; letter-spacing: -0.03em; text-wrap: balance; }
+  .lead { margin-top: 16px; font-size: 17px; color: var(--quiet); max-width: 52ch; }
+  section { margin-top: 32px; padding-top: 28px; border-top: 1px solid var(--line); }
+  h2 { font-size: 19px; font-weight: 600; margin-bottom: 10px; }
+  p { max-width: 64ch; }
+  code { font-family: var(--mono); font-size: 0.9em; }
+  figure { margin: 16px 0; border: 1px solid var(--line); border-radius: 8px; background: var(--fill); }
+  figcaption {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;
+    min-height: 40px; padding: 4px 4px 4px 14px; border-bottom: 1px solid var(--line);
+    color: var(--quiet); font-size: 13px;
+  }
+  pre { padding: 14px; overflow-x: auto; font-size: 13px; line-height: 1.65; }
+  pre code { font-size: inherit; }
+  ul, ol { padding-left: 1.3em; max-width: 64ch; }
+  ul { margin-top: 6px; }
+  li + li { margin-top: 6px; }
+  ol > li + li { margin-top: 16px; }
+  li::marker { color: var(--accent); }
+  .command {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    margin-top: 14px; padding: 4px 4px 4px 14px;
+    border: 1px solid var(--line); border-radius: 8px; background: var(--fill);
+  }
+  .command code::before { content: "$ "; color: var(--quiet); user-select: none; }
+  button {
+    min-width: 72px; min-height: 44px; padding: 0 14px;
+    border: 1px solid rgb(252 252 254 / 0.14); border-radius: 8px; background: transparent;
+    color: var(--text); font: 500 13px/1 Inter, "Segoe UI", "Ubuntu Sans", system-ui, sans-serif;
+    cursor: pointer; touch-action: manipulation;
+  }
+  figcaption button { min-height: 36px; }
+  @media (pointer: coarse) { figcaption button { min-height: 44px; } }
+  button:hover { border-color: var(--accent); background: rgb(200 255 0 / 0.078); }
+  button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 10px 20px; margin-top: 4px; }
+  dt { font-family: var(--mono); font-size: 13px; color: var(--accent); }
+  dd { color: var(--text); }
+  .walk pre { padding: 12px 14px 6px; }
+  .walk p { max-width: none; padding: 0 14px 12px; border-bottom: 1px solid var(--line); color: var(--quiet); font-size: 14px; }
+  .walk p code { color: var(--text); }
+  .walk p:last-child { border-bottom: 0; }
+  .after { margin-top: 20px; }
+  @media (max-width: 520px) {
+    dl { grid-template-columns: 1fr; gap: 0; }
+    dd { margin-bottom: 14px; }
+  }
+  .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .t-com{color:#6a9955}.t-str{color:#ce9178}.t-kw{color:#569cd6}.t-ctl{color:#c586c0}
+.t-tag{color:#569cd6}.t-punct{color:#808080}.t-attr{color:#9cdcfe}.t-num{color:#b5cea8}
+.t-fn{color:#dcdcaa}.t-var{color:#9cdcfe}.t-type{color:#4ec9b0}.t-sel{color:#d7ba7d}.t-prop{color:#9cdcfe}
+</style>
+</head>
+<body>
+<main>
+  <svg class="mark" width="56" height="29.17" viewBox="0 0 128.503 66.934" role="img" aria-label="Oyren"><path fill="#c8ff00" fill-rule="evenodd" d="M33.4337 0H95.0688C103.936 1.32263e-07 112.44 3.52598 118.71 9.80227C124.98 16.0786 128.503 24.591 128.503 33.467C128.503 42.3431 124.98 50.8555 118.71 57.1318C112.44 63.4081 103.936 66.9341 95.0688 66.9341H33.4337C24.5665 66.9341 16.0625 63.4081 9.7925 57.1318C3.52247 50.8555 0 42.3431 0 33.467C0 24.591 3.52247 16.0786 9.7925 9.80227C16.0625 3.52598 24.5665 1.32263e-07 33.4337 0ZM42.0256 21.0312H86.477C89.7719 21.0312 92.9318 22.3414 95.2617 24.6736C97.5915 27.0057 98.9004 30.1689 98.9004 33.467C98.9004 36.7652 97.5915 39.9283 95.2617 42.2605C92.9318 44.5927 89.7719 45.9029 86.477 45.9029H42.0256C38.7307 45.9029 35.5707 44.5927 33.2409 42.2605C30.911 39.9283 29.6021 36.7652 29.6021 33.467C29.6021 30.1689 30.911 27.0057 33.2409 24.6736C35.5707 22.3414 38.7307 21.0312 42.0256 21.0312Z"/></svg>
+  <h1>Prove something great.</h1>
+  <p class="lead">This Codespace has a small Lean 4 project that uses Mathlib, Lean’s maths library.</p>
+
+  <section aria-labelledby="check">
+    <h2 id="check">Check that it works</h2>
+    <p>The main file, <code translate="no">LeanProject/Basic.lean</code>, holds two small proofs. Here they are, a few lines at a time.</p>
+    <figure class="walk">
+      <figcaption translate="no">LeanProject/Basic.lean</figcaption>
+      <pre><code translate="no"><span class="t-ctl">import</span> <span class="t-type">Mathlib.Tactic</span></code></pre>
+      <p>Loads Mathlib’s tactics, the steps you write proofs with.</p>
+      <pre><code translate="no"><span class="t-kw">theorem</span> <span class="t-fn">even_add_even</span> {m n : <span class="t-type">ℕ</span>}
+    (hm : <span class="t-type">Even</span> m) (hn : <span class="t-type">Even</span> n) :
+    <span class="t-type">Even</span> (m + n) := <span class="t-kw">by</span></code></pre>
+      <p>The claim: an even number plus an even number is even.</p>
+      <pre><code translate="no">  <span class="t-fn">obtain</span> ⟨a, rfl⟩ := hm
+  <span class="t-fn">obtain</span> ⟨b, rfl⟩ := hn</code></pre>
+      <p>“m is even” means m is a + a for some a. The first line takes that a, the second does the same for n.</p>
+      <pre><code translate="no">  <span class="t-fn">exact</span> ⟨a + b, <span class="t-kw">by</span> <span class="t-fn">ring</span>⟩</code></pre>
+      <p>The sum is (a + b) + (a + b). <code>ring</code> checks the algebra.</p>
+      <pre><code translate="no"><span class="t-kw">example</span> : <span class="t-num">2</span> + <span class="t-num">2</span> = <span class="t-num">4</span> := <span class="t-kw">by</span> <span class="t-fn">norm_num</span></code></pre>
+      <p>A claim with no name. <code>norm_num</code> does the arithmetic.</p>
+    </figure>
+    <p class="after">Lean may need a short while to load Mathlib the first time. Then it works when:</p>
+    <ul>
+      <li>the file shows no red marks, and</li>
+      <li><code translate="no">lake build</code> in a terminal ends without errors.</li>
+    </ul>
+    <div class="command">
+      <code id="build-command" translate="no">lake build</code>
+      <button type="button" data-copy="build-command" aria-label="Copy the command">Copy</button>
+    </div>
+  </section>
+
+  <section aria-labelledby="files">
+    <h2 id="files">What each file is for</h2>
+    <dl>
+      <dt translate="no">LeanProject/Basic.lean</dt>
+      <dd>The main file. Write your proofs here.</dd>
+      <dt translate="no">LeanProject.lean</dt>
+      <dd>The library’s entry point. <code>lake build</code> builds the files it imports.</dd>
+      <dt translate="no">lakefile.toml</dt>
+      <dd>Settings for Lake, Lean’s build tool: the project name, and Mathlib pinned to v4.24.0.</dd>
+      <dt translate="no">lean-toolchain</dt>
+      <dd>The Lean version this project uses, 4.24.0. Change it only together with Mathlib’s.</dd>
+      <dt translate="no">.lake/</dt>
+      <dd>Build output and the ready-built Mathlib. Leave it in place.</dd>
+      <dt translate="no">AGENTS.md</dt>
+      <dd>Notes about this project for coding agents.</dd>
+    </dl>
+  </section>
+
+  <section aria-labelledby="next">
+    <h2 id="next">Try next</h2>
+    <ol>
+      <li>Click inside the first proof, then open the Lean Infoview. It shows what is left to prove at that point.</li>
+      <li>Delete the line that starts with <code>exact</code>. A red mark appears, because the proof is not finished. Undo to fix it.</li>
+      <li>Prove it for three numbers. Add this at the end of the main file, then replace <code>sorry</code>.
+        <figure>
+          <figcaption>
+            <span>Your turn</span>
+            <button type="button" data-copy="exercise" aria-label="Copy the exercise">Copy</button>
+          </figcaption>
+          <pre><code id="exercise" translate="no"><span class="t-kw">example</span> {a b c : <span class="t-type">ℕ</span>} (ha : <span class="t-type">Even</span> a)
+    (hb : <span class="t-type">Even</span> b) (hc : <span class="t-type">Even</span> c) :
+    <span class="t-type">Even</span> (a + b + c) := <span class="t-kw">by</span>
+  <span class="t-fn">sorry</span></code></pre>
+        </figure>
+        <code>sorry</code> means “not proved yet”, and Lean warns about it. One way through is to use
+        <code translate="no">even_add_even</code> twice. Claude or Codex, on the right, can help.
+      </li>
+    </ol>
+  </section>
+  <p class="sr-only" id="copy-status" role="status"></p>
+</main>
+<script>
+  // The Copy buttons. If the browser says no, select the text instead.
+  for (const button of document.querySelectorAll("[data-copy]")) {
+    button.addEventListener("click", async () => {
+      const source = document.getElementById(button.dataset.copy);
+      const status = document.getElementById("copy-status");
+      try {
+        await navigator.clipboard.writeText(source.textContent);
+        button.textContent = "Copied";
+        status.textContent = "Copied.";
+      } catch {
+        getSelection().selectAllChildren(source);
+        button.textContent = "Selected";
+        status.textContent = "The text is selected. Copy it with your keyboard.";
+      }
+      setTimeout(() => { button.textContent = "Copy"; }, 2000);
+    });
+  }
+</script>
+</body>
+</html>
