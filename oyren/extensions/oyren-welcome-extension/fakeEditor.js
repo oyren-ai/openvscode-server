@@ -1,8 +1,10 @@
 // For the tests: the slice of the editor that the start and the first views use (startup.js apiFrom),
 // faked. Its tab model grows with showTextDocument and createPanel and shrinks with closeTabs, every
 // call is logged in order, and its clock moves only when something sleeps. A panel that is closed takes its
-// tab with it, and a column left empty goes, as the editor closes it (the first column stays, as the
-// editor always keeps one).
+// tab with it, and a column left empty goes, as the editor closes it. (The first column stays even when it
+// is emptied; the editor would close it too and number the rest anew.) Asked for its layout, it answers as
+// the editor does for columns of one width side by side, unless a test gives the command another answer;
+// `tabLimit` is the editor's setting for a limit on open tabs.
 const path = require("path")
 
 const fileUri = (file) => ({ scheme: "file", fsPath: file, path: file })
@@ -20,7 +22,7 @@ function fakePanel(viewType) {
   }
 }
 
-function fakeEditor({ folder = null, tabs = [], extensions = [], commands = {} } = {}) {
+function fakeEditor({ folder = null, tabs = [], extensions = [], commands = {}, tabLimit = false } = {}) {
   const calls = []
   const panels = []
   const serializers = new Map()
@@ -42,7 +44,11 @@ function fakeEditor({ folder = null, tabs = [], extensions = [], commands = {} }
     executeCommand: async (command, ...args) => {
       calls.push([command, ...args])
       if (commands[command]) return commands[command](...args)
+      if (command === "vscode.getEditorLayout") {
+        return { orientation: 0, groups: groups.filter((group) => group.tabs.length).map(() => ({ size: 0.5 })) }
+      }
     },
+    tabLimit: () => tabLimit,
     hasExtension: (id) => extensions.includes(id),
     agentChatEnabled: () => false,
     showOnStartup: () => true,

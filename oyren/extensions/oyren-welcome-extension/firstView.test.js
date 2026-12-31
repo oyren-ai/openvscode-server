@@ -85,15 +85,22 @@ test("a fresh marker: claimed first, then index.html in column one and the Previ
 })
 
 const layout = (editor) => editor.api.tabGroups.all.map((group) => [group.viewColumn, group.tabs.map((tab) => tab.label)])
+/** What the Preview's own tab reports once it is there, and then everything that report starts. */
+async function report(panel, width) {
+  panel.receive({ type: "width", value: width })
+  for (let turn = 0; turn < 5; turn++) await new Promise((resolve) => setImmediate(resolve))
+}
+const LAYOUT = "vscode.getEditorLayout"
 
 test("in a narrow window the Preview is opened anew in the code's column, in front of index.html, without the keyboard", async (t) => {
   const { editor, start } = starter(t, { tabs: [STOCK] })
   await start()
   const before = editor.calls.length
   // What the Preview's own tab reports once it is there: 220 px is what a tile beside the chat leaves each of two columns.
-  editor.panels[0].receive({ type: "width", value: 220 })
+  await report(editor.panels[0], 220)
   // A new tab (the editor keeps a tab it opens; one it moves is its column's passing tab, which the next file would replace).
-  assert.deepEqual(editor.calls.slice(before), [["panel", "Preview", 1, true]])
+  // The editor is asked how its columns stand, and only then is the new tab opened.
+  assert.deepEqual(editor.calls.slice(before), [[LAYOUT], ["panel", "Preview", 1, true]])
   assert.deepEqual(layout(editor), [[1, ["index.html", "Preview"]]])
   assert.equal(editor.panels[0].disposed, true)
   assert.equal(editor.panels[1].disposed, false)
@@ -105,7 +112,7 @@ test("with room for two columns they stay, at exactly the least width too", asyn
     const { editor, start } = starter(t, { tabs: [STOCK] })
     await start()
     const before = editor.calls.length
-    editor.panels[0].receive({ type: "width", value: width })
+    await report(editor.panels[0], width)
     assert.deepEqual(editor.calls.slice(before), [], String(width))
     assert.deepEqual(layout(editor), [[1, ["index.html"]], [2, ["Preview"]]], String(width))
     assert.equal(editor.panels.length, 1, String(width))
@@ -115,10 +122,10 @@ test("with room for two columns they stay, at exactly the least width too", asyn
 test("the window's width is asked once: a later report, as after a reload in a tab made narrow by hand, changes nothing", async (t) => {
   const { editor, start } = starter(t, { tabs: [STOCK] })
   await start()
-  editor.panels[0].receive({ type: "width", value: 640 })
+  await report(editor.panels[0], 640)
   const before = editor.calls.length
   editor.panels[0].receive({ type: "reload" })
-  editor.panels[0].receive({ type: "width", value: 200 })
+  await report(editor.panels[0], 200)
   assert.deepEqual(editor.calls.slice(before), [])
   assert.equal(editor.panels.length, 1)
   assert.equal(editor.panels[0].disposed, false)
@@ -127,9 +134,9 @@ test("the window's width is asked once: a later report, as after a reload in a t
 test("after the change a report from the new tab changes nothing", async (t) => {
   const { editor, start } = starter(t, { tabs: [STOCK] })
   await start()
-  editor.panels[0].receive({ type: "width", value: 220 })
+  await report(editor.panels[0], 220)
   const before = editor.calls.length
-  editor.panels[1].receive({ type: "width", value: 200 })
+  await report(editor.panels[1], 200)
   assert.deepEqual(editor.calls.slice(before), [])
   assert.deepEqual(layout(editor), [[1, ["index.html", "Preview"]]])
   assert.equal(editor.panels.length, 2)
@@ -143,7 +150,7 @@ test("a file somebody opened before the report keeps everything where it is, in 
     await editor.api.showTextDocument(fileUri("/elsewhere/notes.md"), { viewColumn: column, preview: true })
     const before = editor.calls.length
     const tabs = layout(editor)
-    editor.panels[0].receive({ type: "width", value: 220 })
+    await report(editor.panels[0], 220)
     assert.deepEqual(editor.calls.slice(before), [], `column ${column}`)
     assert.deepEqual(layout(editor), tabs, `column ${column}`)
     assert.equal(editor.panels[0].disposed, false, `column ${column}`)
@@ -165,7 +172,7 @@ test("with index.html closed, or the Preview closed or in another column, before
     await change(editor)
     const before = editor.calls.length
     const tabs = layout(editor)
-    editor.panels[0].receive({ type: "width", value: 220 })
+    await report(editor.panels[0], 220)
     assert.deepEqual(editor.calls.slice(before), [], name)
     assert.deepEqual(layout(editor), tabs, name)
     assert.equal(editor.panels.length, 1, name)
@@ -173,7 +180,7 @@ test("with index.html closed, or the Preview closed or in another column, before
 })
 
 // Each part of "exactly what this view opened" on its own, with the other two as they were.
-test("a third column, another file alone in column one, or another tab alone in column two: each keeps everything where it is", async (t) => {
+test("a third column, another file or a diff alone in column one, or another tab alone in column two: each keeps everything where it is", async (t) => {
   const column = (editor, viewColumn) => editor.api.tabGroups.all.find((group) => group.viewColumn === viewColumn)
   const thirdColumn = async (editor) => editor.addTab(3, userTab("/elsewhere/notes.md"))
   const otherFileInColumnOne = async (editor) => {
@@ -182,7 +189,13 @@ test("a third column, another file alone in column one, or another tab alone in 
   }
   // The panel itself is left open and goes on reporting: only the tab in its column is somebody else's.
   const otherTabInColumnTwo = async (editor) => void column(editor, 2).tabs.splice(0, 1, userTab("/elsewhere/notes.md"))
-  for (const [name, change] of Object.entries({ thirdColumn, otherFileInColumnOne, otherTabInColumnTwo })) {
+  // A diff of index.html against itself names no other file, and is still not the tab this view opened.
+  const diffAloneInColumnOne = async (editor) => {
+    const [code] = column(editor, 1).tabs
+    const uri = code.input.uri
+    column(editor, 1).tabs.splice(0, 1, { label: "index.html (diff)", input: { original: uri, modified: uri } })
+  }
+  for (const [name, change] of Object.entries({ thirdColumn, otherFileInColumnOne, otherTabInColumnTwo, diffAloneInColumnOne })) {
     const { editor, start } = starter(t, { tabs: [STOCK] })
     await start()
     await change(editor)
@@ -190,7 +203,7 @@ test("a third column, another file alone in column one, or another tab alone in 
     const tabs = layout(editor)
     // Two columns of one tab each stand in every case but the third column's: only the named part differs.
     if (name !== "thirdColumn") assert.deepEqual(tabs.map(([, labels]) => labels.length), [1, 1], name)
-    editor.panels[0].receive({ type: "width", value: 220 })
+    await report(editor.panels[0], 220)
     assert.deepEqual(editor.calls.slice(before), [], name)
     assert.deepEqual(layout(editor), tabs, name)
     assert.equal(editor.panels.length, 1, name)
@@ -209,7 +222,7 @@ test("a new Preview that cannot be opened leaves the first one where it is", asy
     asked.push([title, where.viewColumn, where.preserveFocus])
     throw new Error("no panel")
   }
-  assert.doesNotThrow(() => editor.panels[0].receive({ type: "width", value: 220 }))
+  await assert.doesNotReject(report(editor.panels[0], 220))
   editor.api.createPanel = create
   // The new tab was really asked for, and it is that failure that was logged.
   assert.deepEqual(asked, [["Preview", 1, true]])
@@ -217,6 +230,95 @@ test("a new Preview that cannot be opened leaves the first one where it is", asy
   assert.match(logged[0], /no panel/)
   assert.equal(editor.panels[0].disposed, false)
   assert.deepEqual(layout(editor), [[1, ["index.html"]], [2, ["Preview"]]])
+})
+
+// The tabs can stand as they were opened while the columns do not: then the editor's own layout says so.
+test("a Preview dragged below index.html or into a window of its own, a column split again or made larger: the columns are not as the split left them, and nothing changes", async (t) => {
+  const answers = {
+    below: { orientation: 1, groups: [{ size: 0.5 }, { size: 0.5 }] },
+    ownWindow: { orientation: 0, groups: [{ size: 1 }] },
+    splitAgain: { orientation: 0, groups: [{ size: 0.5 }, { size: 0.5, groups: [{ size: 0.5 }, { size: 0.5 }] }] },
+    three: { orientation: 0, groups: [{ size: 0.3 }, { size: 0.3 }, { size: 0.4 }] },
+    // A double click on the index.html tab makes its column large and leaves the Preview its least width.
+    oneMadeLarge: { orientation: 0, groups: [{ size: 580 }, { size: 220 }] },
+    noSizes: { orientation: 0, groups: [{}, {}] },
+    nothing: undefined,
+    notALayout: { orientation: 0 },
+  }
+  for (const [name, answer] of Object.entries(answers)) {
+    const { editor, start } = starter(t, { tabs: [STOCK] })
+    await start()
+    editor.api.executeCommand = async (command) => {
+      editor.calls.push([command])
+      return answer
+    }
+    const before = editor.calls.length
+    const tabs = layout(editor)
+    await report(editor.panels[0], 220)
+    assert.deepEqual(editor.calls.slice(before), [[LAYOUT]], name)
+    assert.deepEqual(layout(editor), tabs, name)
+    assert.equal(editor.panels.length, 1, name)
+    assert.equal(editor.panels[0].disposed, false, name)
+  }
+})
+
+test("the columns' sizes may come in pixels or in shares: two of about one width are the split as it was left", async (t) => {
+  for (const sizes of [[220, 220], [0.5, 0.5], [219, 221]]) {
+    const { editor, start } = starter(t, { tabs: [STOCK] })
+    await start()
+    editor.api.executeCommand = async (command) => {
+      editor.calls.push([command])
+      return { orientation: 0, groups: sizes.map((size) => ({ size })) }
+    }
+    await report(editor.panels[0], 220)
+    assert.deepEqual(layout(editor), [[1, ["index.html", "Preview"]]], String(sizes))
+  }
+})
+
+test("a tab somebody opens while the editor is asked for its layout keeps everything where it is", async (t) => {
+  const { editor, start } = starter(t, { tabs: [STOCK] })
+  await start()
+  editor.api.executeCommand = async (command) => {
+    editor.calls.push([command])
+    editor.addTab(1, userTab("/elsewhere/notes.md"))
+    return { orientation: 0, groups: [{ size: 0.5 }, { size: 0.5 }] }
+  }
+  const before = editor.calls.length
+  await report(editor.panels[0], 220)
+  assert.deepEqual(editor.calls.slice(before), [[LAYOUT]])
+  assert.deepEqual(layout(editor), [[1, ["index.html", "notes.md"]], [2, ["Preview"]]])
+  assert.equal(editor.panels.length, 1)
+  assert.equal(editor.panels[0].disposed, false)
+})
+
+test("with a limit on open tabs the two columns stay: a tab that is opened could close another", async (t) => {
+  const home = tempDir(t)
+  const workspace = path.join(home, "workspace")
+  fs.mkdirSync(path.join(home, ".oyren"))
+  fs.mkdirSync(workspace)
+  fs.writeFileSync(path.join(workspace, "index.html"), "<h1>Build something great.</h1>")
+  const editor = fakeEditor({ folder: workspace, tabs: [STOCK], tabLimit: true })
+  const at = editor.api.now() / 1000 - 30
+  fs.writeFileSync(path.join(home, ".oyren", "first-view.json"), JSON.stringify({ v: 1, layout: "web-starter", folder: workspace, open: "index.html", at }))
+  await startWith(editor, { home, env: {} })
+  const before = editor.calls.length
+  await report(editor.panels[0], 220)
+  assert.deepEqual(editor.calls.slice(before), [])
+  assert.deepEqual(layout(editor), [[1, ["index.html"]], [2, ["Preview"]]])
+  assert.equal(editor.panels.length, 1)
+})
+
+test("a layout the editor cannot give is logged, and the two columns stay", async (t) => {
+  const logged = []
+  t.mock.method(console, "error", (line) => void logged.push(line))
+  const { editor, start } = starter(t, { tabs: [STOCK] })
+  await start()
+  editor.api.executeCommand = async () => { throw new Error("no such command") }
+  await assert.doesNotReject(report(editor.panels[0], 220))
+  assert.equal(logged.length, 1)
+  assert.match(logged[0], /^oyren-welcome: .*no such command/)
+  assert.deepEqual(layout(editor), [[1, ["index.html"]], [2, ["Preview"]]])
+  assert.equal(editor.panels[0].disposed, false)
 })
 
 test("with no marker the start is today's, and nothing is written", async (t) => {
