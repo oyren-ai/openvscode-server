@@ -213,6 +213,9 @@ async function leanStart(api, home, env) {
   if (!recordShown(doneFile, Math.floor(api.now() / 1000))) return false
   await closeStockWelcome(api)
   openFramedPage(api, "startHere", column === COLUMN_ONE ? COLUMN_TWO : column)
+  // In a real editor the keyboard goes to the new page although it is opened without it (seen in a trial):
+  // the cursor belongs in the proof.
+  await showFile(api, proof)
   return true
 }
 
@@ -222,7 +225,11 @@ function recordShown(doneFile, seconds) {
     fs.mkdirSync(path.dirname(doneFile), { recursive: true })
     fs.writeFileSync(doneFile, `${JSON.stringify({ v: 1, at: seconds })}\n`, { flag: "wx" })
     return true
-  } catch {
+  } catch (err) {
+    // Something already there says "shown before" and needs no line. Anything else is why the page is missing.
+    if (err?.code !== "EEXIST") {
+      console.error(`oyren-welcome: no Start here page, its showing cannot be recorded: ${err && err.message}`)
+    }
     return false
   }
 }

@@ -269,6 +269,7 @@ test("a new Lean Codespace: Basic.lean, the Infoview, the done file, then Start 
     ["lean4.displayGoal"],
     ["close", STOCK.label],
     ["panel", "Start here", 2, true],
+    ["show", basic, 1, false], // the cursor back in the proof
   ])
   assert.deepEqual(doneWhenShown, [true], "recorded before it is shown")
   assert.ok(fs.existsSync(done))
@@ -352,9 +353,12 @@ test("where the showing cannot be recorded there is no page, at this start and a
   const folder = path.dirname(first.done)
   fs.mkdirSync(folder, { recursive: true })
   fs.chmodSync(folder, 0o500) // can be looked into, cannot be written to
+  const said = t.mock.method(console, "error", () => {})
   try {
     await first.start()
     assert.equal(first.editor.panels.length, 0)
+    assert.equal(said.mock.callCount(), 1, "one line says why the page is missing")
+    assert.match(said.mock.calls[0].arguments[0], /^oyren-welcome: no Start here page, its showing cannot be recorded: /)
     const next = fakeEditor({ folder: first.root, extensions: [LEAN], commands: { "lean4.displayGoal": () => next.addTab(2, INFOVIEW) } })
     await startWith(next, { home: first.home, env: {} })
     assert.equal(next.panels.length, 0)
@@ -373,9 +377,11 @@ test("the done file is only ever created: what is there when it is written stays
       fake.addTab(2, INFOVIEW)
     },
   })
+  const said = t.mock.method(console, "error", () => {})
   await start()
   assert.equal(editor.panels.length, 0)
   assert.equal(fs.readFileSync(done, "utf8"), "somebody else's\n")
+  assert.equal(said.mock.callCount(), 0, "something already there needs no line")
 })
 
 test("once the page has been shown, the done file keeps it away", async (t) => {
@@ -539,7 +545,7 @@ test("a file opened while Lean was loading keeps the page away", async (t) => {
 test("an Infoview that opened in column one does not get the page on top of Basic.lean", async (t) => {
   const { editor, start } = lean(t, { infoview: (fake) => fake.addTab(1, INFOVIEW) })
   await start()
-  assert.deepEqual(editor.calls.at(-1), ["panel", "Start here", 2, true])
+  assert.deepEqual(editor.calls.at(-2), ["panel", "Start here", 2, true])
 })
 
 test("a failure in the Lean start is today's start; where the done file's place cannot be looked at, no page is shown", async (t) => {
