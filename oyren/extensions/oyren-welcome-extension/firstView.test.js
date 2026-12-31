@@ -183,7 +183,7 @@ test("with index.html closed, or the Preview closed or in another column, before
 })
 
 // Each part of "exactly what this view opened" on its own, with the other two as they were.
-test("a third column, another file or a diff alone in column one, or another tab alone in column two: each keeps everything where it is", async (t) => {
+test("a third column, another file or a diff alone in column one, another tab or a lookalike of the Preview alone in column two: each keeps everything where it is", async (t) => {
   const column = (editor, viewColumn) => editor.api.tabGroups.all.find((group) => group.viewColumn === viewColumn)
   const thirdColumn = async (editor) => editor.addTab(3, userTab("/elsewhere/notes.md"))
   const otherFileInColumnOne = async (editor) => {
@@ -198,7 +198,15 @@ test("a third column, another file or a diff alone in column one, or another tab
     const uri = code.input.uri
     column(editor, 1).tabs.splice(0, 1, { label: "index.html (diff)", input: { original: uri, modified: uri } })
   }
-  for (const [name, change] of Object.entries({ thirdColumn, otherFileInColumnOne, otherTabInColumnTwo, diffAloneInColumnOne })) {
+  // Another extension's tab whose type only ends as the Preview's does, or is the Preview's without what the
+  // editor puts before a webview's type, or that also shows a file (a custom editor does), is not the Preview.
+  const lookalike = (input) => async (editor) => void column(editor, 2).tabs.splice(0, 1, { label: "Preview", input })
+  const typeEndsTheSame = lookalike({ viewType: "other.oyren.firstView.preview" })
+  const typeWithoutItsPrefix = lookalike({ viewType: "oyren.firstView.preview" })
+  const customEditorOfThatType = lookalike({ viewType: "mainThreadWebview-oyren.firstView.preview", uri: fileUri("/elsewhere/page.html") })
+  for (const [name, change] of Object.entries({
+    thirdColumn, otherFileInColumnOne, otherTabInColumnTwo, diffAloneInColumnOne, typeEndsTheSame, typeWithoutItsPrefix, customEditorOfThatType,
+  })) {
     const { editor, start } = starter(t, { tabs: [STOCK] })
     await start()
     await change(editor)
