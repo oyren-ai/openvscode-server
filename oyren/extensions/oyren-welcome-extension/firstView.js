@@ -34,6 +34,7 @@ const HEALTH_CHECK_SHA256 = "7f745236ea1cb33ab608aafcaeadf8cec693a6f6981303e82f1
 const HEALTH_CHECK_BYTES = 323
 const LEAN_EXTENSION = "leanprover.lean4"
 const INFOVIEW_VIEW_TYPE = "lean4_infoview" // the tab API puts "mainThreadWebview-" before it
+const WEBVIEW_TAB_PREFIX = "mainThreadWebview-"
 const INFOVIEW_WAIT_MS = 60_000
 const INFOVIEW_POLL_MS = 500
 
@@ -104,7 +105,11 @@ function stillAsOpened(api, index) {
   const page = tabsIn(COLUMN_TWO)
   if (code.length !== 1 || page.length !== 1) return false
   const files = tabFiles(code[0].input)
-  return files.length === 1 && files[0] === index && String(page[0].input?.viewType).endsWith(PREVIEW_VIEW_TYPE)
+  if (files.length !== 1 || files[0] !== index) return false
+  // The Preview's tab: a webview tab of exactly its type (the editor puts WEBVIEW_TAB_PREFIX before a webview's
+  // type in its tab list) that shows no file. A custom editor has a type and a file.
+  const shown = page[0].input
+  return shown?.viewType === WEBVIEW_TAB_PREFIX + PREVIEW_VIEW_TYPE && shown.uri === undefined
 }
 
 /**
