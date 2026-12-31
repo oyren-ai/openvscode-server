@@ -337,4 +337,7 @@ function restoreFramedPages(api) {
   })
 }
 
-module.exports = { renderFramedPage, inlineLocal, openFramedPage, restoreFramedPages, MAX_PAGE_BYTES, MAX_FILE_BYTES, MAX_CARRIED_BYTES, MAX_TAG_CHARS }
+/** The Preview's view type, as the editor's tabs name it at the end of theirs. */
+const PREVIEW_VIEW_TYPE = PAGES.preview.viewType
+
+module.exports = { renderFramedPage, inlineLocal, openFramedPage, restoreFramedPages, PREVIEW_VIEW_TYPE, MAX_PAGE_BYTES, MAX_FILE_BYTES, MAX_CARRIED_BYTES, MAX_TAG_CHARS }

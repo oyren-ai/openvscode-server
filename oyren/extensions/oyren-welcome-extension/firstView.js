@@ -2,7 +2,8 @@
 // holds. Otherwise, and on any error (startup.js catches it), the start is unchanged.
 //   A. A starter project: a marker, written just before the editor loads, names the open folder. Its
 //      index.html opens in column one and its Preview (framedPage.js) in column two. In a window too
-//      narrow for two columns the Preview then moves into column one, in front of index.html.
+//      narrow for two columns the Preview is then opened in column one instead, in front of index.html,
+//      as long as the window still holds exactly those two tabs.
 //   B. The built-in Lean starter with the health check in Basic.lean, not shown before: Basic.lean in
 //      column one, the Infoview, then the done file, then the "Start here" page in front of the Infoview.
 // The only files written are the two done files in ~/.oyren, which keep a view from being shown twice.
@@ -11,7 +12,7 @@ const fs = require("fs")
 const os = require("os")
 const path = require("path")
 const { isStockWelcome } = require("./startup")
-const { openFramedPage } = require("./framedPage")
+const { openFramedPage, PREVIEW_VIEW_TYPE } = require("./framedPage")
 
 const COLUMN_ONE = 1 // vscode.ViewColumn.One
 const COLUMN_TWO = 2
@@ -83,6 +84,22 @@ function isFile(file) {
   }
 }
 
+/**
+ * Whether the window still holds exactly what this view opened: index.html alone in column one and the
+ * Preview alone in column two. Only then is the layout ours to change. A tab somebody opened, moved or
+ * closed in the meantime is theirs, and so is everything beside it.
+ */
+function stillAsOpened(api, index) {
+  const groups = api.tabGroups.all.filter((group) => group.tabs.length)
+  if (groups.length !== 2) return false
+  const tabsIn = (column) => groups.find((group) => group.viewColumn === column)?.tabs ?? []
+  const code = tabsIn(COLUMN_ONE)
+  const page = tabsIn(COLUMN_TWO)
+  if (code.length !== 1 || page.length !== 1) return false
+  const files = tabFiles(code[0].input)
+  return files.length === 1 && files[0] === index && String(page[0].input?.viewType).endsWith(PREVIEW_VIEW_TYPE)
+}
+
 async function webStarter(api, home) {
   const markerFile = path.join(home, ".oyren", "first-view.json")
   const doneFile = path.join(home, ".oyren", "first-view.done.json")
@@ -110,9 +127,14 @@ async function webStarter(api, home) {
   await closeStockWelcome(api)
   await showFile(api, index)
   openFramedPage(api, "preview", COLUMN_TWO, {
-    // Without the keyboard: another extension's question may be up in front of the window by now.
     onWidth: (panel, width) => {
-      if (width < PREVIEW_MIN_WIDTH) panel.reveal(COLUMN_ONE, true)
+      if (width >= PREVIEW_MIN_WIDTH || !stillAsOpened(api, index)) return
+      // A new tab in column one, then the first one goes, and its emptied column with it. Not a moved tab:
+      // the editor keeps a tab it opens, but shows a moved one as its column's passing tab, which the next
+      // file somebody opens would replace. The new tab is opened first, so a failure leaves the first where
+      // it is, and without the keyboard, as another extension's question may be up in front of the window.
+      openFramedPage(api, "preview", COLUMN_ONE)
+      panel.dispose()
     },
   })
   return true
