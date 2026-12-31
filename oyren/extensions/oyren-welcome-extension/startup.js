@@ -1,7 +1,9 @@
 // What the editor does as it starts, in order (owner, 2026-11-27):
 //   1. Hide the built-in Chat view, unless the Oyren Agent chat is switched back on.
 //   2. On a workspace's first start, open the side bar's default tool: Claude Code, else Codex.
-//   3. Open the welcome page into an empty editor area, unless the user switched that off.
+//   3. Arrange a first view where one is due (firstView.js). If it shows one, step 4 is left out;
+//      if it has nothing to show, or fails, step 4 runs as if this step were not there.
+//   4. Open the welcome page into an empty editor area, unless the user switched that off.
 //
 // 1 uses the core context key chatSetupHidden. The Chat view's when clause (this fork's
 // src/vs/workbench/contrib/chat/browser/chatParticipant.contribution.ts) shows the view unless chat
@@ -68,9 +70,15 @@ async function openOnStartup(api, openWelcome) {
   await openWelcome()
 }
 
-async function runStartup(api, openWelcome) {
+/** `firstView(api)` resolves true when it has shown its own layout. */
+async function runStartup(api, openWelcome, firstView = async () => false) {
   await hideBuiltInChat(api)
   await defaultSideBar(api)
+  try {
+    if (await firstView(api)) return
+  } catch (err) {
+    console.error(`oyren-welcome: first view failed, starting as usual: ${err && err.message}`)
+  }
   await openOnStartup(api, openWelcome)
 }
 
@@ -92,7 +100,18 @@ function apiFrom(vscode, context) {
       const timer = setTimeout(() => done(null), ms)
     }),
     workspaceState: context.workspaceState,
+    /** The window's one folder, or null. */
+    folder: () => {
+      const folders = vscode.workspace.workspaceFolders
+      return folders?.length === 1 ? folders[0].uri.fsPath : null
+    },
+    fileUri: (file) => vscode.Uri.file(file),
+    mediaUri: (name) => vscode.Uri.joinPath(context.extensionUri, "media", name),
+    createPanel: (viewType, title, where, options) => vscode.window.createWebviewPanel(viewType, title, where, options),
+    registerSerializer: (viewType, serializer) => vscode.window.registerWebviewPanelSerializer(viewType, serializer),
+    sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+    now: () => Date.now(),
   }
 }
 
-module.exports = { runStartup, runFirst, hideBuiltInChat, apiFrom, SIDE_BAR_LATCH, AGENT_CHAT_SETTING }
+module.exports = { runStartup, runFirst, hideBuiltInChat, apiFrom, isStockWelcome, SIDE_BAR_LATCH, AGENT_CHAT_SETTING }

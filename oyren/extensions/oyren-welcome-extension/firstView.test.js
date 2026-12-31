@@ -1,0 +1,560 @@
+// The two first views (firstView.js), through the editor's start (startup.js): a new starter project gets
+// index.html beside its Preview; a new Lean Codespace gets Basic.lean, the Infoview, and the "Start here"
+// page in front of it. Each view needs every one of its conditions; otherwise, and on any error, the
+// start is today's. Real files in a temporary home; the editor is faked (fakeEditor.js).
+const { test } = require("node:test")
+const assert = require("node:assert/strict")
+const crypto = require("crypto")
+const fs = require("fs")
+const os = require("os")
+const path = require("path")
+const { runStartup } = require("./startup")
+const { firstView, HEALTH_CHECK_SHA256, HEALTH_CHECK_BYTES } = require("./firstView")
+const { fakeEditor, fileUri } = require("./fakeEditor")
+
+const HEALTH_CHECK = [
+  "/- Health check. No red marks",
+  "   means Lean and Mathlib work. -/",
+  "import Mathlib.Tactic",
+  "",
+  "-- even + even is even",
+  "theorem even_add_even {m n : ℕ}",
+  "    (hm : Even m) (hn : Even n) :",
+  "    Even (m + n) := by",
+  "  obtain ⟨a, rfl⟩ := hm",
+  "  obtain ⟨b, rfl⟩ := hn",
+  "  exact ⟨a + b, by ring⟩",
+  "",
+  "example : 2 + 2 = 4 := by norm_num",
+  "",
+].join("\n")
+
+const STOCK = { label: "Walkthrough: Setup VS Code Web", input: undefined }
+const userTab = (file = "/elsewhere/README.md") => ({ label: path.basename(file), input: { uri: fileUri(file) } })
+
+function tempDir(t) {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "first-view-")))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  return dir
+}
+
+const welcome = (editor) => async () => void editor.calls.push(["open welcome"])
+const startWith = (editor, options) => runStartup(editor.api, welcome(editor), (api) => firstView(api, options))
+
+/** The calls of today's start, with no first view, on a fresh editor with the same tabs. */
+async function todays(options = {}) {
+  const editor = fakeEditor(options)
+  await runStartup(editor.api, welcome(editor))
+  return editor.calls
+}
+
+// ---- A: the starter project ----
+
+/** A temporary home with a workspace, an index.html and a marker written `age` seconds ago. */
+function starter(t, { marker = {}, text, age = 30, index = true, tabs = [], folder } = {}) {
+  const home = tempDir(t)
+  const workspace = path.join(home, "workspace")
+  const markerFile = path.join(home, ".oyren", "first-view.json")
+  const done = path.join(home, ".oyren", "first-view.done.json")
+  fs.mkdirSync(path.dirname(markerFile))
+  fs.mkdirSync(workspace)
+  if (index) fs.writeFileSync(path.join(workspace, "index.html"), "<h1>Build something great.</h1>")
+  const editor = fakeEditor({ folder: folder === undefined ? workspace : folder, tabs })
+  const at = editor.api.now() / 1000 - age
+  const content = { v: 1, layout: "web-starter", folder: workspace, open: "index.html", at, ...marker }
+  if (text !== null) fs.writeFileSync(markerFile, text ?? JSON.stringify(content))
+  return { home, workspace, markerFile, done, editor, start: () => startWith(editor, { home, env: {} }) }
+}
+
+test("a fresh marker: claimed first, then index.html in column one and the Preview in column two, no welcome page", async (t) => {
+  const { workspace, markerFile, done, editor, start } = starter(t, { tabs: [STOCK] })
+  const claimedBeforeTheLayout = []
+  const show = editor.api.showTextDocument
+  editor.api.showTextDocument = (...args) => {
+    claimedBeforeTheLayout.push(!fs.existsSync(markerFile) && fs.existsSync(done))
+    return show(...args)
+  }
+  await start()
+  assert.deepEqual(editor.calls.slice(1), [
+    ["close", STOCK.label],
+    ["show", path.join(workspace, "index.html"), 1, false],
+    ["panel", "Preview", 2, true],
+  ])
+  assert.deepEqual(claimedBeforeTheLayout, [true])
+  assert.match(editor.panels[0].webview.html, /Build something great\./)
+})
+
+test("with no marker the start is today's, and nothing is written", async (t) => {
+  const { home, editor, start } = starter(t, { text: null })
+  await start()
+  assert.deepEqual(editor.calls, await todays())
+  assert.deepEqual(fs.readdirSync(path.join(home, ".oyren")), [])
+})
+
+test("a malformed marker, or one with a version or layout it does not know, is set aside unused", async (t) => {
+  const cases = [
+    { text: "not json" }, { text: "null" }, { text: "[1]" }, { marker: { v: 2 } }, { marker: { v: "1" } },
+    { marker: { layout: "other" } }, { marker: { open: "main.html" } }, { marker: { folder: "." } },
+    { marker: { folder: undefined } }, { marker: { at: "1798761600" } }, { marker: { at: undefined } },
+  ]
+  const cwd = process.cwd()
+  t.after(() => process.chdir(cwd))
+  for (const options of cases) {
+    const { workspace, markerFile, done, editor, start } = starter(t, options)
+    const written = fs.readFileSync(markerFile, "utf8")
+    process.chdir(workspace) // a relative folder would name this one
+    await start()
+    assert.deepEqual(editor.calls, await todays(), written)
+    assert.ok(!fs.existsSync(markerFile), written)
+    assert.equal(fs.readFileSync(done, "utf8"), written)
+  }
+})
+
+test("a marker 10 minutes old, or more than a minute ahead, is set aside; just inside is used", async (t) => {
+  for (const [age, used] of [[599, true], [600, false], [86400, false], [-60, true], [-61, false]]) {
+    const { markerFile, done, editor, start } = starter(t, { age })
+    await start()
+    assert.equal(editor.panels.length, used ? 1 : 0, `age ${age}`)
+    if (!used) assert.deepEqual(editor.calls, await todays(), `age ${age}`)
+    assert.ok(!fs.existsSync(markerFile) && fs.existsSync(done), `age ${age}`)
+  }
+})
+
+test("a marker for another folder is set aside, whether or not that folder exists", async (t) => {
+  for (const other of [() => "/somewhere/else", (home) => home]) {
+    const { home, markerFile, done, editor, start } = starter(t)
+    const content = { ...JSON.parse(fs.readFileSync(markerFile, "utf8")), folder: other(home) }
+    fs.writeFileSync(markerFile, JSON.stringify(content))
+    await start()
+    assert.deepEqual(editor.calls, await todays(), content.folder)
+    assert.ok(!fs.existsSync(markerFile) && fs.existsSync(done), content.folder)
+  }
+})
+
+test("a marker that reaches this folder through a link is for this folder", async (t) => {
+  const { home, workspace, markerFile, editor, start } = starter(t)
+  const link = path.join(home, "link")
+  fs.symlinkSync(workspace, link)
+  const at = editor.api.now() / 1000
+  fs.writeFileSync(markerFile, JSON.stringify({ v: 1, layout: "web-starter", folder: `${link}/`, open: "index.html", at }))
+  await start()
+  assert.equal(editor.panels.length, 1)
+})
+
+test("with no single folder open, the marker is left for the window it names", async (t) => {
+  const { markerFile, done, editor, start } = starter(t, { folder: null })
+  await start()
+  assert.deepEqual(editor.calls, await todays())
+  assert.ok(fs.existsSync(markerFile) && !fs.existsSync(done))
+})
+
+test("without an index.html file in the folder, nothing happens", async (t) => {
+  for (const make of [() => {}, (file) => fs.mkdirSync(file)]) {
+    const { workspace, markerFile, editor, start } = starter(t, { index: false })
+    make(path.join(workspace, "index.html"))
+    await start()
+    assert.deepEqual(editor.calls, await todays())
+    assert.ok(fs.existsSync(markerFile))
+  }
+})
+
+test("beside any tab but VS Code's own welcome, nothing happens", async (t) => {
+  const restored = { label: "Welcome", input: { viewType: "mainThreadWebview-oyren.welcome" } }
+  for (const tabs of [[userTab()], [STOCK, userTab()], [restored]]) {
+    const { markerFile, editor, start } = starter(t, { tabs })
+    await start()
+    assert.deepEqual(editor.calls, await todays({ tabs }))
+    assert.ok(fs.existsSync(markerFile))
+  }
+})
+
+test("a marker that cannot be renamed arranges nothing", async (t) => {
+  const { markerFile, done, editor, start } = starter(t)
+  fs.mkdirSync(path.join(done, "in-the-way"), { recursive: true })
+  await start()
+  assert.deepEqual(editor.calls, await todays())
+  assert.ok(fs.existsSync(markerFile))
+})
+
+test("the marker is used once: the next start is today's", async (t) => {
+  const first = starter(t)
+  await first.start()
+  assert.equal(first.editor.panels.length, 1)
+  const next = fakeEditor({ folder: first.workspace })
+  await startWith(next, { home: first.home, env: {} })
+  assert.deepEqual(next.calls, await todays())
+  assert.ok(fs.existsSync(first.done))
+})
+
+test("an error anywhere in the new step ends in today's start", async (t) => {
+  const breakOnce = (object, key) => {
+    const real = object[key]
+    object[key] = () => {
+      object[key] = real
+      throw new Error(`${key} failed`)
+    }
+  }
+  for (const method of ["folder", "now", "showTextDocument", "closeTabs", "createPanel"]) {
+    const { editor, start } = starter(t, { tabs: method === "closeTabs" ? [STOCK] : [] })
+    breakOnce(editor.api, method)
+    await start()
+    // With createPanel broken, index.html is already open, and today's start keeps the welcome page away.
+    const opened = editor.calls.some(([call]) => call === "open welcome")
+    assert.equal(opened, method !== "createPanel", method)
+    assert.equal(editor.panels.length, 0, method)
+  }
+  const { editor, start } = starter(t)
+  const tabGroups = editor.api.tabGroups
+  let broken = true
+  editor.api.tabGroups = {
+    get all() {
+      if (!broken) return tabGroups.all
+      broken = false
+      throw new Error("tabs failed")
+    },
+  }
+  await start()
+  assert.deepEqual(editor.calls.at(-1), ["open welcome"])
+})
+
+// ---- B: the new Lean Codespace ----
+
+const LEAN = "leanprover.lean4"
+const INFOVIEW = { label: "Lean InfoView", input: { viewType: "mainThreadWebview-lean4_infoview" } }
+
+/** A temporary home holding the built-in Lean starter; `infoview` is what lean4.displayGoal does. */
+function lean(t, options = {}) {
+  const { text = HEALTH_CHECK, tabs = [], env = {}, extensions = [LEAN], workspace = "workspace" } = options
+  const infoview = options.infoview ?? ((editor) => editor.addTab(2, INFOVIEW))
+  const home = tempDir(t)
+  const root = path.join(home, workspace, "lean")
+  const basic = path.join(root, "LeanProject", "Basic.lean")
+  const done = path.join(home, ".oyren", "lean-start.done")
+  fs.mkdirSync(path.dirname(basic), { recursive: true })
+  if (text !== null) fs.writeFileSync(basic, text)
+  let asked = 0
+  const commands = { "lean4.displayGoal": () => infoview(editor, ++asked) }
+  const editor = fakeEditor({ folder: root, tabs, extensions, commands })
+  return { home, root, basic, done, editor, start: () => startWith(editor, { home, env }) }
+}
+
+const leanTodays = (options = {}) => todays({ extensions: [LEAN], ...options })
+const asked = (editor) => editor.calls.filter(([call]) => call === "lean4.displayGoal").length
+
+test("the gate's constant is the sha256 of the health check's 13 lines", () => {
+  assert.equal(HEALTH_CHECK.split("\n").length - 1, 13)
+  assert.equal(HEALTH_CHECK_SHA256, crypto.createHash("sha256").update(HEALTH_CHECK).digest("hex"))
+})
+
+test("the Start here page walks through the health check's own lines of code", () => {
+  const page = fs.readFileSync(path.join(__dirname, "media", "start-here.html"), "utf8")
+  const walk = page.match(/<figure class="walk">([^]*?)<\/figure>/)[1]
+  const shown = [...walk.matchAll(/<pre><code[^>]*>([^]*?)<\/code><\/pre>/g)]
+    .flatMap(([, block]) => block.replace(/<[^>]+>/g, "").split("\n"))
+  const code = HEALTH_CHECK.replace(/^\/-[^]*?-\/\n/, "").split("\n").filter((line) => line && !line.startsWith("--"))
+  assert.deepEqual(shown, code)
+})
+
+test("a new Lean Codespace: Basic.lean, the Infoview, the done file, then Start here in front of the Infoview", async (t) => {
+  const { basic, done, editor, start } = lean(t, { tabs: [STOCK] })
+  const doneWhenShown = []
+  const create = editor.api.createPanel
+  editor.api.createPanel = (...args) => {
+    doneWhenShown.push(fs.existsSync(done))
+    return create(...args)
+  }
+  await start()
+  assert.deepEqual(editor.calls.slice(1), [
+    ["show", basic, 1, false],
+    ["lean4.displayGoal"],
+    ["close", STOCK.label],
+    ["panel", "Start here", 2, true],
+  ])
+  assert.deepEqual(doneWhenShown, [true], "recorded before it is shown")
+  assert.ok(fs.existsSync(done))
+  assert.match(editor.panels[0].webview.html, /Prove something great\./)
+})
+
+test("without any one of its conditions the Lean start is today's, with no page and no done file", async (t) => {
+  /** Moves `file` away and leaves a link to it where it was. */
+  const linked = (home, file) => {
+    fs.renameSync(file, path.join(home, "moved"))
+    fs.symlinkSync(path.join(home, "moved"), file)
+  }
+  const cases = [
+    ["another folder", {}, ({ editor, root }) => { editor.api.folder = () => path.dirname(root) }],
+    ["a repository", { env: { REPO_FULL_NAME: "owner/repo" } }],
+    ["several repositories", { env: { REPO_FULL_NAMES: "owner/a,owner/b" } }],
+    ["one byte more in Basic.lean", { text: `${HEALTH_CHECK} ` }],
+    ["no Basic.lean", { text: null }],
+    ["no Lean extension", { extensions: [] }],
+    ["another file open", { tabs: [userTab()] }],
+    ["a diff open", { tabs: [{ label: "diff", input: { original: fileUri("/a"), modified: fileUri("/b") } }] }],
+    ["a merge open", { tabs: [{ label: "merge", input: { base: fileUri("/a"), input1: fileUri("/b"), input2: fileUri("/c"), result: fileUri("/d") } }] }],
+    ["a list of diffs open", { tabs: [{ label: "changes", input: { textDiffs: [{ original: fileUri("/a"), modified: fileUri("/b") }] } }] }],
+    ["a list of diffs whose files the editor does not name", { tabs: [{ label: "changes", input: { textDiffs: [] } }] }],
+    ["a tab the editor says nothing about", { tabs: [{ label: "settings.json", input: undefined }] }],
+    ["Basic.lean is a link", {}, ({ home, basic }) => linked(home, basic)],
+    ["LeanProject is a link", {}, ({ home, basic }) => linked(home, path.dirname(basic))],
+    ["lean is a link", {}, ({ home, root }) => linked(home, root)],
+  ]
+  for (const [name, options, arrange] of cases) {
+    const run = lean(t, options)
+    arrange?.(run)
+    await run.start()
+    assert.deepEqual(run.editor.calls, await leanTodays({ tabs: options.tabs, extensions: options.extensions ?? [LEAN] }), name)
+    assert.ok(!fs.existsSync(run.done), name)
+  }
+})
+
+test("Basic.lean is read only when it has the health check's length and the view was not shown before", async (t) => {
+  const reads = []
+  const read = fs.readFileSync
+  fs.readFileSync = (file, ...rest) => {
+    reads.push(String(file))
+    return read(file, ...rest)
+  }
+  t.after(() => { fs.readFileSync = read })
+  assert.equal(Buffer.byteLength(HEALTH_CHECK), HEALTH_CHECK_BYTES)
+
+  const longer = lean(t, { text: `${HEALTH_CHECK}${"x".repeat(1000)}` })
+  await longer.start()
+  assert.ok(!reads.includes(longer.basic), "another length: not read")
+
+  const shown = lean(t)
+  fs.mkdirSync(path.dirname(shown.done), { recursive: true })
+  fs.writeFileSync(shown.done, "{}\n")
+  await shown.start()
+  assert.ok(!reads.includes(shown.basic), "shown before: not read")
+  assert.equal(shown.editor.panels.length, 0)
+
+  const other = lean(t, { text: HEALTH_CHECK.replace("norm_num", "norm_nun") })
+  await other.start()
+  assert.ok(reads.includes(other.basic), "the same length: read")
+  assert.equal(other.editor.panels.length, 0)
+  assert.ok(!fs.existsSync(other.done))
+})
+
+test("a link where the done file goes keeps the page away, and nothing is written through it", async (t) => {
+  const { home, done, editor, start } = lean(t)
+  const target = path.join(home, "elsewhere.txt")
+  fs.mkdirSync(path.dirname(done), { recursive: true })
+  fs.symlinkSync(target, done) // leads nowhere
+  await start()
+  assert.equal(editor.panels.length, 0)
+  assert.ok(!fs.existsSync(target))
+  assert.ok(fs.lstatSync(done).isSymbolicLink())
+})
+
+test("where the showing cannot be recorded there is no page, at this start and at the next", async (t) => {
+  if (process.getuid?.() === 0) return t.skip("root writes anywhere")
+  const first = lean(t)
+  const folder = path.dirname(first.done)
+  fs.mkdirSync(folder, { recursive: true })
+  fs.chmodSync(folder, 0o500) // can be looked into, cannot be written to
+  try {
+    await first.start()
+    assert.equal(first.editor.panels.length, 0)
+    const next = fakeEditor({ folder: first.root, extensions: [LEAN], commands: { "lean4.displayGoal": () => next.addTab(2, INFOVIEW) } })
+    await startWith(next, { home: first.home, env: {} })
+    assert.equal(next.panels.length, 0)
+    assert.ok(!fs.existsSync(first.done))
+  } finally {
+    fs.chmodSync(folder, 0o700)
+  }
+})
+
+test("the done file is only ever created: what is there when it is written stays as it is, and no page is shown", async (t) => {
+  const { done, editor, start } = lean(t, {
+    infoview: (fake) => {
+      // Something appears where the done file goes while Lean loads, after the gate has looked.
+      fs.mkdirSync(path.dirname(done), { recursive: true })
+      fs.writeFileSync(done, "somebody else's\n")
+      fake.addTab(2, INFOVIEW)
+    },
+  })
+  await start()
+  assert.equal(editor.panels.length, 0)
+  assert.equal(fs.readFileSync(done, "utf8"), "somebody else's\n")
+})
+
+test("once the page has been shown, the done file keeps it away", async (t) => {
+  const first = lean(t)
+  await first.start()
+  const written = fs.readFileSync(first.done, "utf8")
+  const next = fakeEditor({ folder: first.root, extensions: [LEAN] })
+  await startWith(next, { home: first.home, env: {} })
+  assert.deepEqual(next.calls, await leanTodays())
+  assert.equal(fs.readFileSync(first.done, "utf8"), written)
+})
+
+test("the workspace is the Lean starter extension's: OYREN_WORKSPACE_DIR when it is set", async (t) => {
+  const options = { workspace: "elsewhere", env: {} }
+  const { home, editor, start } = lean(t, options)
+  options.env.OYREN_WORKSPACE_DIR = path.join(home, "elsewhere")
+  await start()
+  assert.equal(editor.panels.length, 1)
+})
+
+test("a diff of Basic.lean against another file is another file, on either side; against itself it is not", async (t) => {
+  const diff = (run, original, modified) => run.editor.addTab(1, { label: "diff", input: { original: fileUri(original), modified: fileUri(modified) } })
+  const left = lean(t)
+  diff(left, "/elsewhere/Old.lean", left.basic)
+  await left.start()
+  assert.equal(left.editor.panels.length, 0, "another file on the original side")
+  assert.ok(!fs.existsSync(left.done))
+
+  const right = lean(t)
+  diff(right, right.basic, "/elsewhere/New.lean")
+  await right.start()
+  assert.equal(right.editor.panels.length, 0, "another file on the modified side")
+
+  const merge = lean(t)
+  merge.editor.addTab(1, { label: "merge", input: { base: fileUri(merge.basic), input1: fileUri(merge.basic), input2: fileUri("/elsewhere/Theirs.lean"), result: fileUri(merge.basic) } })
+  await merge.start()
+  assert.equal(merge.editor.panels.length, 0, "another file in a merge")
+
+  const second = lean(t)
+  diff(second, second.basic, second.basic)
+  diff(second, second.basic, "/elsewhere/New.lean")
+  await second.start()
+  assert.equal(second.editor.panels.length, 0, "another file in a second diff")
+
+  const listed = lean(t)
+  listed.editor.addTab(1, { label: "changes", input: { textDiffs: [{ original: fileUri(listed.basic), modified: fileUri(listed.basic) }] } })
+  await listed.start()
+  assert.equal(listed.editor.panels.length, 0, "a list of diffs, whatever it names")
+
+  const own = lean(t)
+  diff(own, own.basic, own.basic)
+  await own.start()
+  assert.equal(own.editor.panels.length, 1, "Basic.lean against itself")
+})
+
+test("a Basic.lean tab the Lean starter extension already opened is not another file", async (t) => {
+  const { basic, editor, start } = lean(t)
+  editor.addTab(1, { label: "Basic.lean", input: { uri: fileUri(basic) } })
+  await start()
+  assert.equal(editor.panels.length, 1)
+})
+
+test("while Lean is still loading, its command is asked again until the Infoview is there", async (t) => {
+  const { editor, done, start } = lean(t, {
+    infoview: (fake, attempt) => {
+      if (attempt < 4) throw new Error("command 'lean4.displayGoal' not found")
+      fake.addTab(2, INFOVIEW)
+    },
+  })
+  await start()
+  assert.equal(asked(editor), 4)
+  assert.equal(editor.panels.length, 1)
+  assert.ok(fs.existsSync(done))
+})
+
+/** A few turns of the event loop: as long as the start's loop takes for a few polls. */
+const turns = async (count) => {
+  for (let turn = 0; turn < count; turn += 1) await new Promise((resolve) => setImmediate(resolve))
+}
+
+test("the Infoview is asked for once at a time, and the page waits for that ask to end", async (t) => {
+  const slow = lean(t, {
+    infoview: async (fake) => {
+      await turns(5)
+      fake.addTab(2, INFOVIEW)
+    },
+  })
+  await slow.start()
+  assert.equal(asked(slow.editor), 1)
+  assert.equal(slow.editor.panels.length, 1)
+
+  const events = []
+  const early = lean(t, {
+    infoview: async (fake) => {
+      fake.addTab(2, INFOVIEW)
+      await turns(5)
+      events.push("ask ended")
+    },
+  })
+  const create = early.editor.api.createPanel
+  early.editor.api.createPanel = (...args) => {
+    events.push("page")
+    return create(...args)
+  }
+  await early.start()
+  assert.deepEqual(events, ["ask ended", "page"])
+})
+
+test("when no Infoview comes within a minute, the start is today's: no page, no done file", { timeout: 10_000 }, async (t) => {
+  for (const infoview of [() => {}, () => new Promise(() => {})]) {
+    const { editor, done, start } = lean(t, { infoview })
+    const before = editor.api.now()
+    await start()
+    const waited = editor.api.now() - before
+    assert.ok(waited >= 60_000 && waited <= 61_000, `waited ${waited} ms`)
+    assert.equal(editor.panels.length, 0)
+    assert.ok(!fs.existsSync(done))
+    assert.ok(!editor.calls.some(([call]) => call === "open welcome"), "Basic.lean is open, as today")
+  }
+})
+
+test("when the minute is over, an Infoview whose ask has not ended does not get the page", { timeout: 10_000 }, async (t) => {
+  const { editor, done, start } = lean(t, {
+    infoview: (fake) => {
+      fake.addTab(2, INFOVIEW)
+      return new Promise(() => {})
+    },
+  })
+  await start()
+  assert.equal(asked(editor), 1)
+  assert.equal(editor.panels.length, 0)
+  assert.ok(!fs.existsSync(done))
+})
+
+test("once another file is open, the Infoview is asked for no more", async (t) => {
+  const { editor, done, start } = lean(t, {
+    infoview: (fake, attempt) => {
+      if (attempt > 1) return fake.addTab(2, INFOVIEW)
+      fake.addTab(1, userTab())
+      throw new Error("command 'lean4.displayGoal' not found")
+    },
+  })
+  await start()
+  assert.equal(asked(editor), 1)
+  assert.equal(editor.panels.length, 0)
+  assert.ok(!fs.existsSync(done))
+})
+
+test("a file opened while Lean was loading keeps the page away", async (t) => {
+  const { editor, done, start } = lean(t, {
+    infoview: (fake) => {
+      fake.addTab(1, userTab())
+      fake.addTab(2, INFOVIEW)
+    },
+  })
+  await start()
+  assert.equal(editor.panels.length, 0)
+  assert.ok(!fs.existsSync(done))
+})
+
+test("an Infoview that opened in column one does not get the page on top of Basic.lean", async (t) => {
+  const { editor, start } = lean(t, { infoview: (fake) => fake.addTab(1, INFOVIEW) })
+  await start()
+  assert.deepEqual(editor.calls.at(-1), ["panel", "Start here", 2, true])
+})
+
+test("a failure in the Lean start is today's start; where the done file's place cannot be looked at, no page is shown", async (t) => {
+  // The record is made before the page: a page that cannot be opened is not tried again at every start.
+  const failing = lean(t)
+  failing.editor.api.createPanel = () => { throw new Error("no webview") }
+  await failing.start()
+  assert.ok(fs.existsSync(failing.done))
+  assert.ok(!failing.editor.calls.some(([call]) => call === "open welcome"), "Basic.lean is open, as today")
+
+  // With a file where the folder goes, nobody can say that the page was not shown before, and no done file
+  // could be written after it: rather no page than one at every start.
+  const blocked = lean(t)
+  fs.writeFileSync(path.dirname(blocked.done), "a file where the folder goes")
+  await blocked.start()
+  assert.equal(blocked.editor.panels.length, 0)
+  assert.deepEqual(blocked.editor.calls, await leanTodays())
+})

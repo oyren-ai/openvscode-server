@@ -1,0 +1,235 @@
+// The first view of a new Codespace: two layouts, each arranged only when every one of its conditions
+// holds. Otherwise, and on any error (startup.js catches it), the start is unchanged.
+//   A. A starter project: a marker, written just before the editor loads, names the open folder. Its
+//      index.html opens in column one and its Preview (framedPage.js) in column two.
+//   B. The built-in Lean starter with the health check in Basic.lean, not shown before: Basic.lean in
+//      column one, the Infoview, then the done file, then the "Start here" page in front of the Infoview.
+// The only files written are the two done files in ~/.oyren, which keep a view from being shown twice.
+const crypto = require("crypto")
+const fs = require("fs")
+const os = require("os")
+const path = require("path")
+const { isStockWelcome } = require("./startup")
+const { openFramedPage } = require("./framedPage")
+
+const COLUMN_ONE = 1 // vscode.ViewColumn.One
+const COLUMN_TWO = 2
+
+const MARKER_MAX_AGE_S = 10 * 60
+const MARKER_MAX_AHEAD_S = 60
+
+// The sha256 of the health check's LeanProject/Basic.lean: only those exact bytes get the Lean view.
+const HEALTH_CHECK_SHA256 = "7f745236ea1cb33ab608aafcaeadf8cec693a6f6981303e82f1da78973f57fba"
+// Its length in bytes: a file of another length is not read at all.
+const HEALTH_CHECK_BYTES = 323
+const LEAN_EXTENSION = "leanprover.lean4"
+const INFOVIEW_VIEW_TYPE = "lean4_infoview" // the tab API puts "mainThreadWebview-" before it
+const INFOVIEW_WAIT_MS = 60_000
+const INFOVIEW_POLL_MS = 500
+
+const allTabs = (api) => api.tabGroups.all.flatMap((group) => group.tabs)
+
+async function closeStockWelcome(api) {
+  const stock = allTabs(api).filter(isStockWelcome)
+  if (stock.length) await api.closeTabs(stock)
+}
+
+const showFile = (api, file) => api.showTextDocument(api.fileUri(file), { viewColumn: COLUMN_ONE, preview: false })
+
+// ---- A: the starter project ----
+
+/** The marker's content, or null unless it is complete, of a version and layout known here. */
+function parseMarker(text) {
+  let marker
+  try {
+    marker = JSON.parse(text)
+  } catch {
+    return null
+  }
+  if (marker?.v !== 1 || marker.layout !== "web-starter" || marker.open !== "index.html") return null
+  if (typeof marker.folder !== "string" || !path.isAbsolute(marker.folder) || !Number.isFinite(marker.at)) return null
+  return marker
+}
+
+/** Renames the marker to its done name, so that it is never read again. False when that cannot be done. */
+function claim(markerFile, doneFile) {
+  try {
+    fs.renameSync(markerFile, doneFile)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/** The same directory, however it is reached. */
+function sameFolder(one, other) {
+  try {
+    return fs.realpathSync(one) === fs.realpathSync(other)
+  } catch {
+    return false
+  }
+}
+
+function isFile(file) {
+  try {
+    return fs.statSync(file).isFile()
+  } catch {
+    return false
+  }
+}
+
+async function webStarter(api, home) {
+  const markerFile = path.join(home, ".oyren", "first-view.json")
+  const doneFile = path.join(home, ".oyren", "first-view.done.json")
+  let text
+  try {
+    text = fs.readFileSync(markerFile, "utf8")
+  } catch {
+    return false // no marker: nothing was asked for
+  }
+  const marker = parseMarker(text)
+  const age = marker && api.now() / 1000 - marker.at
+  if (!marker || age >= MARKER_MAX_AGE_S || age < -MARKER_MAX_AHEAD_S) {
+    claim(markerFile, doneFile) // malformed or stale: set aside
+    return false
+  }
+  const folder = api.folder()
+  if (!folder) return false // the window it names may still open
+  if (!sameFolder(folder, marker.folder)) {
+    claim(markerFile, doneFile)
+    return false
+  }
+  const index = path.join(folder, "index.html")
+  if (!isFile(index) || !allTabs(api).every(isStockWelcome)) return false
+  if (!claim(markerFile, doneFile)) return false
+  await closeStockWelcome(api)
+  await showFile(api, index)
+  openFramedPage(api, "preview", COLUMN_TWO)
+  return true
+}
+
+// ---- B: the new Lean Codespace ----
+
+/**
+ * The built-in Lean starter's Basic.lean when it holds the health check and the view was not shown before,
+ * else null. Which window is the starter is the Lean starter extension's own test: no repository,
+ * ~/workspace/lean, no links. The cheap questions come first: the folder, the done file, the file's length.
+ * Only a file of exactly the health check's length is read.
+ */
+function healthCheckFile(folder, env, home, doneFile) {
+  if (!folder || env.REPO_FULL_NAME || env.REPO_FULL_NAMES) return null
+  const root = path.join(env.OYREN_WORKSPACE_DIR || path.join(home, "workspace"), "lean")
+  const proof = path.join(root, "LeanProject", "Basic.lean")
+  try {
+    if (fs.realpathSync(folder) !== fs.realpathSync(root)) return null
+    if (entryAt(doneFile)) return null
+    if (fs.lstatSync(root).isSymbolicLink() || fs.lstatSync(path.dirname(proof)).isSymbolicLink()) return null
+    const found = fs.lstatSync(proof)
+    if (!found.isFile() || found.size !== HEALTH_CHECK_BYTES) return null
+    const digest = crypto.createHash("sha256").update(fs.readFileSync(proof)).digest("hex")
+    return digest === HEALTH_CHECK_SHA256 ? proof : null
+  } catch {
+    return null
+  }
+}
+
+/** Whether anything stands at `file`: a file, a folder, or a link, also one that leads nowhere. Unsure counts as yes. */
+function entryAt(file) {
+  try {
+    fs.lstatSync(file)
+    return true
+  } catch (err) {
+    return err?.code !== "ENOENT"
+  }
+}
+
+/** Every file a tab shows: its own, both sides of a diff, each part of a merge, each diff of a list of them. */
+function tabFiles(input) {
+  if (!input) return []
+  const diffs = Array.isArray(input.textDiffs) ? input.textDiffs.flatMap((diff) => [diff?.original, diff?.modified]) : []
+  return [input.uri, input.inputBoxUri, input.original, input.modified, input.base, input.input1, input.input2, input.result, ...diffs]
+    .filter((uri) => typeof uri?.fsPath === "string")
+    .map((uri) => uri.fsPath)
+}
+
+/**
+ * A tab that shows a file other than `proof`, alone or beside it: somebody chose to look at something else.
+ * A list of diffs always counts: the editor does not name the files of its added and deleted entries.
+ */
+function otherFileTab(api, proof) {
+  return allTabs(api).some((tab) => {
+    const { input } = tab
+    // A tab the editor says nothing about (the settings as JSON beside their page, for one) is somebody's own
+    // too, unless it is the editor's own welcome.
+    if (!input) return !isStockWelcome(tab)
+    return Array.isArray(input.textDiffs) || tabFiles(input).some((file) => file !== proof)
+  })
+}
+
+function infoviewColumn(api) {
+  const holds = (tab) => String(tab.input?.viewType).endsWith(INFOVIEW_VIEW_TYPE)
+  return api.tabGroups.all.find((group) => group.tabs.some(holds))?.viewColumn ?? null
+}
+
+/**
+ * Asks for the Infoview with the command the Lean card uses until its tab is there; null when none came
+ * within a minute, and null as soon as a tab on another file is open, after which it asks no more. The
+ * command is not registered until the Lean extension has loaded Lean, and it resolves before the tab
+ * exists, so the tab is what is waited for. One ask at a time, and a column is taken only when no ask is
+ * out: none may land after our page. When the minute is over the answer is null, whatever is there.
+ */
+async function waitForInfoview(api, proof) {
+  const deadline = api.now() + INFOVIEW_WAIT_MS
+  let asking = false
+  const ask = async () => {
+    asking = true
+    try {
+      await api.executeCommand("lean4.displayGoal")
+    } catch {
+      // not registered yet
+    } finally {
+      asking = false
+    }
+  }
+  for (;;) {
+    if (api.now() >= deadline || otherFileTab(api, proof)) return null
+    const column = infoviewColumn(api)
+    if (column !== null && !asking) return column
+    if (column === null && !asking) void ask()
+    await api.sleep(INFOVIEW_POLL_MS)
+  }
+}
+
+async function leanStart(api, home, env) {
+  const doneFile = path.join(home, ".oyren", "lean-start.done")
+  const proof = healthCheckFile(api.folder(), env, home, doneFile)
+  if (!proof || otherFileTab(api, proof) || !api.hasExtension(LEAN_EXTENSION)) return false
+  await showFile(api, proof)
+  const column = await waitForInfoview(api, proof)
+  // Loading Lean takes a while, and a file opened in the meantime is what the person wants to see.
+  if (column === null || otherFileTab(api, proof)) return false
+  // The record first, as the starter's marker is claimed first: a page that cannot be recorded would be
+  // shown again at every start, so without the record there is no page.
+  if (!recordShown(doneFile, Math.floor(api.now() / 1000))) return false
+  await closeStockWelcome(api)
+  openFramedPage(api, "startHere", column === COLUMN_ONE ? COLUMN_TWO : column)
+  return true
+}
+
+/** Writes the done file; false when it cannot. Only ever a new file ("wx"): never through a link, never over what is there. */
+function recordShown(doneFile, seconds) {
+  try {
+    fs.mkdirSync(path.dirname(doneFile), { recursive: true })
+    fs.writeFileSync(doneFile, `${JSON.stringify({ v: 1, at: seconds })}\n`, { flag: "wx" })
+    return true
+  } catch {
+    return false
+  }
+}
+
+/** True when a first view was arranged, which takes the welcome page's place. */
+async function firstView(api, { home = os.homedir(), env = process.env } = {}) {
+  return (await webStarter(api, home)) || leanStart(api, home, env)
+}
+
+module.exports = { firstView, HEALTH_CHECK_SHA256, HEALTH_CHECK_BYTES }
