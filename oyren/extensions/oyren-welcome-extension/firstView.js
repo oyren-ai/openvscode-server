@@ -20,8 +20,9 @@ const COLUMN_TWO = 2
 // Two columns need room. A Preview that comes out narrower than this shows less than a phone does (the
 // editor as a tile beside the chat leaves each column about 220 px), so the window gets one column.
 const PREVIEW_MIN_WIDTH = 320
-// Two columns count as of one width while the larger is at most this many times the smaller.
-const EVEN_SPLIT = 1.25
+// Two columns count as of one width while the larger is at most this many times the smaller. The editor's own
+// split differs by a pixel at most; a divider somebody dragged, or a column made large, differs by more.
+const EVEN_SPLIT = 1.01
 
 const MARKER_MAX_AGE_S = 10 * 60
 const MARKER_MAX_AHEAD_S = 60
@@ -104,8 +105,8 @@ function stillAsOpened(api, index) {
 
 /**
  * The editor area as the split left it, by the editor's own layout: two groups side by side, neither split
- * again, and of about one width (a double click on a tab makes its group large and leaves the other its
- * least width, which is not a narrow window). The sizes may be pixels or shares: only their ratio is used.
+ * again, and of one width to a hundredth. A divider somebody dragged, or a group made large by a double click
+ * on its tab, is not that. The sizes may be pixels or shares: only their ratio is used.
  */
 function sideBySide(layout) {
   if (layout?.orientation !== 0 || !Array.isArray(layout.groups) || layout.groups.length !== 2) return false
@@ -115,11 +116,12 @@ function sideBySide(layout) {
 }
 
 /**
- * One column for a window too narrow for two: a new Preview tab in column one, then the first one goes, and
- * its emptied column with it. Not a moved tab: the editor keeps a tab it opens, but shows a moved one as its
- * column's passing tab, which the next file somebody opens would replace. The new tab is opened first, so a
- * failure leaves the first where it is, and without the keyboard, as another extension's question may be up
- * in front of the window.
+ * One column for a window too narrow for two: a new Preview tab in column one, and when that has drawn its
+ * page, the first one goes, and its emptied column with it. Not a moved tab: the editor keeps a tab it opens,
+ * but shows a moved one as its column's passing tab, which the next file somebody opens would replace. The
+ * first Preview stays until the new one reports its width, which it does when its page is there: a new tab
+ * that cannot be opened, or never draws, costs nothing. The new tab is opened without the keyboard, as another
+ * extension's question may be up in front of the window.
  *
  * The Preview's page takes a moment to load, and its width is known only then. So this runs only while the
  * editor area is still exactly what the first view opened: the two tabs, each alone in its column
@@ -132,8 +134,7 @@ async function oneColumn(api, panel, index) {
   if (api.tabLimit() || !stillAsOpened(api, index)) return
   const layout = await api.executeCommand("vscode.getEditorLayout")
   if (!sideBySide(layout) || !stillAsOpened(api, index)) return
-  openFramedPage(api, "preview", COLUMN_ONE)
-  panel.dispose()
+  openFramedPage(api, "preview", COLUMN_ONE, { onWidth: () => panel.dispose() })
 }
 
 async function webStarter(api, home) {
