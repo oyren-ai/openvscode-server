@@ -21,7 +21,8 @@ const COLUMN_TWO = 2
 // editor as a tile beside the chat leaves each column about 220 px), so the window gets one column.
 const PREVIEW_MIN_WIDTH = 320
 // Two columns count as of one width while the larger is at most this many times the smaller. The editor's own
-// split differs by a pixel at most; a divider somebody dragged, or a column made large, differs by more.
+// split of an area that is taller than a column's least height differs by a pixel at most; a divider somebody
+// dragged, or a column made large, differs by more.
 const EVEN_SPLIT = 1.01
 
 const MARKER_MAX_AGE_S = 10 * 60
@@ -116,12 +117,13 @@ function sideBySide(layout) {
 }
 
 /**
- * One column for a window too narrow for two: a new Preview tab in column one, and when that has drawn its
- * page, the first one goes, and its emptied column with it. Not a moved tab: the editor keeps a tab it opens,
- * but shows a moved one as its column's passing tab, which the next file somebody opens would replace. The
- * first Preview stays until the new one reports its width, which it does when its page is there: a new tab
- * that cannot be opened, or never draws, costs nothing. The new tab is opened without the keyboard, as another
- * extension's question may be up in front of the window.
+ * One column for a window too narrow for two: a new Preview tab in column one, then the first one goes, and
+ * its emptied column with it, in one step. Not a moved tab: the editor keeps a tab it opens, but shows a moved
+ * one as its column's passing tab, which the next file somebody opens would replace. The new tab is asked for
+ * first, so when the editor refuses it the first one stays; it is the same page, opened by the same call that
+ * opened the first a moment before. One step, and not "close the first when the new one has loaded": between
+ * two steps the window could be changed again, and the second would then act on a layout nobody looked at.
+ * The new tab is opened without the keyboard, as another extension's question may be up in front of the window.
  *
  * The Preview's page takes a moment to load, and its width is known only then. So this runs only while the
  * editor area is still exactly what the first view opened: the two tabs, each alone in its column
@@ -134,7 +136,8 @@ async function oneColumn(api, panel, index) {
   if (api.tabLimit() || !stillAsOpened(api, index)) return
   const layout = await api.executeCommand("vscode.getEditorLayout")
   if (!sideBySide(layout) || !stillAsOpened(api, index)) return
-  openFramedPage(api, "preview", COLUMN_ONE, { onWidth: () => panel.dispose() })
+  openFramedPage(api, "preview", COLUMN_ONE)
+  panel.dispose()
 }
 
 async function webStarter(api, home) {
