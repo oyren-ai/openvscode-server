@@ -1,7 +1,8 @@
 // The first view of a new Codespace: two layouts, each arranged only when every one of its conditions
 // holds. Otherwise, and on any error (startup.js catches it), the start is unchanged.
 //   A. A starter project: a marker, written just before the editor loads, names the open folder. Its
-//      index.html opens in column one and its Preview (framedPage.js) in column two.
+//      index.html opens in column one and its Preview (framedPage.js) in column two. In a window too
+//      narrow for two columns the Preview then moves into column one, in front of index.html.
 //   B. The built-in Lean starter with the health check in Basic.lean, not shown before: Basic.lean in
 //      column one, the Infoview, then the done file, then the "Start here" page in front of the Infoview.
 // The only files written are the two done files in ~/.oyren, which keep a view from being shown twice.
@@ -14,6 +15,10 @@ const { openFramedPage } = require("./framedPage")
 
 const COLUMN_ONE = 1 // vscode.ViewColumn.One
 const COLUMN_TWO = 2
+
+// Two columns need room. A Preview that comes out narrower than this shows less than a phone does (the
+// editor as a tile beside the chat leaves each column about 220 px), so the window gets one column.
+const PREVIEW_MIN_WIDTH = 320
 
 const MARKER_MAX_AGE_S = 10 * 60
 const MARKER_MAX_AHEAD_S = 60
@@ -104,7 +109,12 @@ async function webStarter(api, home) {
   if (!claim(markerFile, doneFile)) return false
   await closeStockWelcome(api)
   await showFile(api, index)
-  openFramedPage(api, "preview", COLUMN_TWO)
+  openFramedPage(api, "preview", COLUMN_TWO, {
+    // Without the keyboard: another extension's question may be up in front of the window by now.
+    onWidth: (panel, width) => {
+      if (width < PREVIEW_MIN_WIDTH) panel.reveal(COLUMN_ONE, true)
+    },
+  })
   return true
 }
 
