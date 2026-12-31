@@ -1,7 +1,7 @@
 // For the tests: the slice of the editor that the start and the first views use (startup.js apiFrom),
 // faked. Its tab model grows with showTextDocument and createPanel and shrinks with closeTabs, every
-// call is logged in order, and its clock moves only when something sleeps. A panel can be moved to another
-// column, as the editor's own (reveal); a column left empty goes, as the editor closes it.
+// call is logged in order, and its clock moves only when something sleeps. A panel that is closed takes its
+// tab with it, and a column left empty goes, as the editor closes it.
 const path = require("path")
 
 const fileUri = (file) => ({ scheme: "file", fsPath: file, path: file })
@@ -62,12 +62,10 @@ function fakeEditor({ folder = null, tabs = [], extensions = [], commands = {} }
       panels.push(panel)
       const tab = { label: title, input: { viewType: `mainThreadWebview-${viewType}` } }
       addTab(where.viewColumn, tab)
-      panel.reveal = (viewColumn, preserveFocus) => {
-        calls.push(["reveal", title, viewColumn, preserveFocus])
-        if (panel.disposed) throw new Error("Webview is disposed")
+      panel.dispose = () => {
+        panel.disposed = true
         for (const group of groups) group.tabs = group.tabs.filter((other) => other !== tab)
         for (let at = groups.length - 1; at > 0; at--) if (!groups[at].tabs.length) groups.splice(at, 1)
-        addTab(viewColumn, tab)
       }
       return panel
     },

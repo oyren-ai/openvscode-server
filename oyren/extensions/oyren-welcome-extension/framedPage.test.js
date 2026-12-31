@@ -441,15 +441,28 @@ test("a width that is not a positive number is not passed on, and uses up the on
   }
 })
 
-test("a tab nobody asks about, and one that came back after a window reload, report to nobody", async () => {
-  const { panel } = opened("preview")
-  assert.doesNotThrow(() => panel.receive({ type: "width", value: 220 }))
+test("a tab nobody asks about, and one that came back after a window reload, report to nobody: nothing is opened, moved or closed", async () => {
+  const { editor: first, panel } = opened("preview")
+  const firstCalls = [...first.calls]
+  panel.receive({ type: "width", value: 220 })
+  assert.deepEqual(first.calls, firstCalls)
+  assert.equal(first.panels.length, 1)
+  assert.equal(panel.disposed, false)
+
   const editor = fakeEditor()
   restoreFramedPages(editor.api)
   const restored = fakePanel("oyren.firstView.preview")
+  // Anything the handler could do to the tab is counted: a restored panel must not be touched at all.
+  const touched = []
+  restored.reveal = (...args) => void touched.push(["reveal", ...args])
+  restored.dispose = () => void touched.push(["dispose"])
   await editor.serializers.get("oyren.firstView.preview").deserializeWebviewPanel(restored)
-  assert.doesNotThrow(() => restored.receive({ type: "width", value: 220 }))
+  const html = restored.webview.html
+  restored.receive({ type: "width", value: 220 })
+  assert.deepEqual(touched, [])
   assert.deepEqual(editor.calls, [])
+  assert.equal(editor.panels.length, 0)
+  assert.equal(restored.webview.html, html)
 })
 
 test("an opener that throws on the width is logged, not thrown", (t) => {
