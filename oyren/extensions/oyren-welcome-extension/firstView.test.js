@@ -9,7 +9,7 @@ const fs = require("fs")
 const os = require("os")
 const path = require("path")
 const { runStartup } = require("./startup")
-const { firstView, HEALTH_CHECK_SHA256 } = require("./firstView")
+const { firstView, HEALTH_CHECK_SHA256, HEALTH_CHECK_BYTES } = require("./firstView")
 const { fakeEditor, fileUri } = require("./fakeEditor")
 
 const HEALTH_CHECK = [
@@ -303,6 +303,34 @@ test("without any one of its conditions the Lean start is today's, with no page 
   }
 })
 
+test("Basic.lean is read only when it has the health check's length and the view was not shown before", async (t) => {
+  const reads = []
+  const read = fs.readFileSync
+  fs.readFileSync = (file, ...rest) => {
+    reads.push(String(file))
+    return read(file, ...rest)
+  }
+  t.after(() => { fs.readFileSync = read })
+  assert.equal(Buffer.byteLength(HEALTH_CHECK), HEALTH_CHECK_BYTES)
+
+  const longer = lean(t, { text: `${HEALTH_CHECK}${"x".repeat(1000)}` })
+  await longer.start()
+  assert.ok(!reads.includes(longer.basic), "another length: not read")
+
+  const shown = lean(t)
+  fs.mkdirSync(path.dirname(shown.done), { recursive: true })
+  fs.writeFileSync(shown.done, "{}\n")
+  await shown.start()
+  assert.ok(!reads.includes(shown.basic), "shown before: not read")
+  assert.equal(shown.editor.panels.length, 0)
+
+  const other = lean(t, { text: HEALTH_CHECK.replace("norm_num", "norm_nun") })
+  await other.start()
+  assert.ok(reads.includes(other.basic), "the same length: read")
+  assert.equal(other.editor.panels.length, 0)
+  assert.ok(!fs.existsSync(other.done))
+})
+
 test("once the page has been shown, the done file keeps it away", async (t) => {
   const first = lean(t)
   await first.start()
@@ -385,6 +413,33 @@ test("when no Infoview comes within a minute, the start is today's: no page, no 
     assert.ok(!fs.existsSync(done))
     assert.ok(!editor.calls.some(([call]) => call === "open welcome"), "Basic.lean is open, as today")
   }
+})
+
+test("when the minute is over, an Infoview whose ask has not ended does not get the page", { timeout: 10_000 }, async (t) => {
+  const { editor, done, start } = lean(t, {
+    infoview: (fake) => {
+      fake.addTab(2, INFOVIEW)
+      return new Promise(() => {})
+    },
+  })
+  await start()
+  assert.equal(asked(editor), 1)
+  assert.equal(editor.panels.length, 0)
+  assert.ok(!fs.existsSync(done))
+})
+
+test("once another file is open, the Infoview is asked for no more", async (t) => {
+  const { editor, done, start } = lean(t, {
+    infoview: (fake, attempt) => {
+      if (attempt > 1) return fake.addTab(2, INFOVIEW)
+      fake.addTab(1, userTab())
+      throw new Error("command 'lean4.displayGoal' not found")
+    },
+  })
+  await start()
+  assert.equal(asked(editor), 1)
+  assert.equal(editor.panels.length, 0)
+  assert.ok(!fs.existsSync(done))
 })
 
 test("a file opened while Lean was loading keeps the page away", async (t) => {

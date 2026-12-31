@@ -6,7 +6,7 @@ const assert = require("node:assert/strict")
 const fs = require("fs")
 const os = require("os")
 const path = require("path")
-const { renderFramedPage, inlineLocal, openFramedPage, restoreFramedPages } = require("./framedPage")
+const { renderFramedPage, inlineLocal, openFramedPage, restoreFramedPages, MAX_PAGE_BYTES, MAX_FILE_BYTES, MAX_CARRIED_BYTES } = require("./framedPage")
 const { fakeEditor, fakePanel } = require("./fakeEditor")
 
 const ENTITIES = { amp: "&", lt: "<", gt: ">", quot: '"', "#39": "'" }
@@ -228,4 +228,91 @@ test("a tab that cannot be restored is closed, and a failed registration stops n
   const broken = fakeEditor()
   broken.api.registerSerializer = () => { throw new Error("already registered") }
   assert.deepEqual(restoreFramedPages(broken.api), [])
+})
+
+// ---- what may be carried, and how much ----
+
+test("only a stylesheet and a script are carried, by the file's own name; a dot name never is", (t) => {
+  const folder = folderWith(t, {
+    ".env": "SECRET=1",
+    "notes.txt": "private notes",
+    "data.json": '{"k":1}',
+    ".hidden/app.js": "hidden()",
+    "style.css": "body{}",
+    "app.mjs": "run()",
+    "sub/deep.js": "deep()",
+  })
+  fs.symlinkSync(path.join(folder, ".env"), path.join(folder, "linked.js"))
+  const written = [
+    '<script src=".env"></script>',
+    '<script src="notes.txt"></script>',
+    '<link rel="stylesheet" href="data.json">',
+    '<script src=".hidden/app.js"></script>',
+    '<script src="linked.js"></script>', // a script by name, a dot file by what it is
+    '<link rel="stylesheet" href="app.mjs">', // a script's file for a stylesheet
+    '<script src="style.css"></script>', // a stylesheet's file for a script
+    '<link rel="stylesheet" href="./style.css">',
+    '<script type="module" src="sub/../app.mjs"></script>',
+    '<script src="sub/deep.js"></script>',
+  ]
+  const shown = inlineLocal(written.join("\n"), folder).split("\n")
+  assert.deepEqual(shown.slice(0, 7), written.slice(0, 7))
+  assert.equal(shown[7], `<link rel="stylesheet" href="${data("text/css", "body{}")}">`)
+  assert.equal(shown[8], `<script type="module" src="${data("text/javascript", "run()")}"></script>`)
+  assert.equal(shown[9], `<script src="${data("text/javascript", "deep()")}"></script>`)
+  for (const kept of ["SECRET=1", "private notes", '{"k":1}', "hidden()"]) {
+    assert.ok(!shown.join("\n").includes(Buffer.from(kept).toString("base64")), kept)
+  }
+})
+
+test("a file over its bound is not carried, and all carried files together stay under theirs", (t) => {
+  const files = { "big.js": "x".repeat(MAX_FILE_BYTES + 1), "edge.js": "y".repeat(MAX_FILE_BYTES) }
+  for (const part of [1, 2, 3, 4]) files[`part${part}.js`] = String(part).repeat(MAX_FILE_BYTES - 1)
+  const folder = folderWith(t, files)
+  const written = Object.keys(files).map((name) => `<script src="${name}"></script>`)
+  const shown = inlineLocal(written.join("\n"), folder).split("\n")
+  const carried = shown.map((line) => line.includes("data:text/javascript"))
+  // big.js is over a file's bound; edge.js is exactly at it; with three parts the sum is 3 bytes under the
+  // bound for all of them, so the fourth part stays as written.
+  assert.deepEqual(carried, [false, true, true, true, true, false])
+  assert.equal(shown[0], written[0])
+  assert.equal(shown[5], written[5])
+  assert.equal(MAX_FILE_BYTES + 3 * (MAX_FILE_BYTES - 1), MAX_CARRIED_BYTES - 3)
+})
+
+test("an index.html over 1 MB is not rendered; one of exactly 1 MB is", (t) => {
+  const page = (bytes) => `<p>${"a".repeat(bytes - 7)}</p>`
+  const over = opened("preview", folderWith(t, { "index.html": page(MAX_PAGE_BYTES + 1) }))
+  const told = framed(over.panel.webview.html)
+  assert.match(told, /index\.html is larger than 1 MB, so it is not shown here\./)
+  assert.ok(told.length < 400)
+  const at = opened("preview", folderWith(t, { "index.html": page(MAX_PAGE_BYTES) }))
+  assert.equal(framed(at.panel.webview.html), page(MAX_PAGE_BYTES))
+})
+
+test("a megabyte of broken markup is gone through once, whatever it holds", { timeout: 60_000 }, (t) => {
+  const folder = folderWith(t, { "style.css": "body{}" })
+  const pieces = ["<link ", '<link "', "<script ", "<script>", "<!--", "<style>", "<", '<link rel="stylesheet" href="style.css" ', "</script", "<LINK\n"]
+  const megabyte = 1024 * 1024 // its own number: the page's bound may move, this proof must not shrink with it
+  assert.ok(megabyte <= MAX_PAGE_BYTES)
+  for (const piece of pieces) {
+    const html = piece.repeat(Math.floor(megabyte / piece.length))
+    const before = process.hrtime.bigint()
+    const shown = inlineLocal(html, folder)
+    const ms = Number(process.hrtime.bigint() - before) / 1e6
+    assert.equal(shown, html, JSON.stringify(piece))
+    assert.ok(ms < 3000, `${JSON.stringify(piece)} took ${Math.round(ms)} ms`)
+  }
+})
+
+test("a tag with no end in reach is text, and the tags after it are still found", (t) => {
+  const folder = folderWith(t, { "style.css": "body{}" })
+  const carried = `<link rel="stylesheet" href="${data("text/css", "body{}")}">`
+  const long = `<link rel="stylesheet" href="style.css" data-x="${"z".repeat(2000)}">`
+  const ok = '<link rel="stylesheet" href="style.css">'
+  assert.equal(inlineLocal(`${long}\n${ok}`, folder), `${long}\n${carried}`)
+  // An opening tag left open runs on to the next ">", as a browser reads it: one tag, its first address carried.
+  const [first, second] = inlineLocal(`<link rel="stylesheet" href="style.css"\n${ok}`, folder).split("\n")
+  assert.equal(first, carried.slice(0, -1))
+  assert.equal(second, ok)
 })

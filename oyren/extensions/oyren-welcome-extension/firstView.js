@@ -20,6 +20,8 @@ const MARKER_MAX_AHEAD_S = 60
 
 // The sha256 of the health check's LeanProject/Basic.lean: only those exact bytes get the Lean view.
 const HEALTH_CHECK_SHA256 = "7f745236ea1cb33ab608aafcaeadf8cec693a6f6981303e82f1da78973f57fba"
+// Its length in bytes: a file of another length is not read at all.
+const HEALTH_CHECK_BYTES = 323
 const LEAN_EXTENSION = "leanprover.lean4"
 const INFOVIEW_VIEW_TYPE = "lean4_infoview" // the tab API puts "mainThreadWebview-" before it
 const INFOVIEW_WAIT_MS = 60_000
@@ -109,17 +111,21 @@ async function webStarter(api, home) {
 // ---- B: the new Lean Codespace ----
 
 /**
- * The built-in Lean starter's Basic.lean when it holds the health check, else null. Which window is the
- * starter is the Lean starter extension's own test: no repository, ~/workspace/lean, no links.
+ * The built-in Lean starter's Basic.lean when it holds the health check and the view was not shown before,
+ * else null. Which window is the starter is the Lean starter extension's own test: no repository,
+ * ~/workspace/lean, no links. The cheap questions come first: the folder, the done file, the file's length.
+ * Only a file of exactly the health check's length is read.
  */
-function healthCheckFile(folder, env, home) {
+function healthCheckFile(folder, env, home, doneFile) {
   if (!folder || env.REPO_FULL_NAME || env.REPO_FULL_NAMES) return null
   const root = path.join(env.OYREN_WORKSPACE_DIR || path.join(home, "workspace"), "lean")
   const proof = path.join(root, "LeanProject", "Basic.lean")
   try {
     if (fs.realpathSync(folder) !== fs.realpathSync(root)) return null
+    if (fs.existsSync(doneFile)) return null
     if (fs.lstatSync(root).isSymbolicLink() || fs.lstatSync(path.dirname(proof)).isSymbolicLink()) return null
-    if (!fs.lstatSync(proof).isFile()) return null
+    const found = fs.lstatSync(proof)
+    if (!found.isFile() || found.size !== HEALTH_CHECK_BYTES) return null
     const digest = crypto.createHash("sha256").update(fs.readFileSync(proof)).digest("hex")
     return digest === HEALTH_CHECK_SHA256 ? proof : null
   } catch {
@@ -142,10 +148,12 @@ function infoviewColumn(api) {
 
 /**
  * Asks for the Infoview with the command the Lean card uses until its tab is there; null when none came
- * within a minute. The command is not registered until the Lean extension has loaded Lean, and it resolves
- * before the tab exists, so the tab is what is waited for. One ask at a time: none may land after our page.
+ * within a minute, and null as soon as a tab on another file is open, after which it asks no more. The
+ * command is not registered until the Lean extension has loaded Lean, and it resolves before the tab
+ * exists, so the tab is what is waited for. One ask at a time, and a column is taken only when no ask is
+ * out: none may land after our page. When the minute is over the answer is null, whatever is there.
  */
-async function waitForInfoview(api) {
+async function waitForInfoview(api, proof) {
   const deadline = api.now() + INFOVIEW_WAIT_MS
   let asking = false
   const ask = async () => {
@@ -159,8 +167,9 @@ async function waitForInfoview(api) {
     }
   }
   for (;;) {
+    if (api.now() >= deadline || otherFileTab(api, proof)) return null
     const column = infoviewColumn(api)
-    if ((column !== null && !asking) || api.now() >= deadline) return column
+    if (column !== null && !asking) return column
     if (column === null && !asking) void ask()
     await api.sleep(INFOVIEW_POLL_MS)
   }
@@ -168,10 +177,10 @@ async function waitForInfoview(api) {
 
 async function leanStart(api, home, env) {
   const doneFile = path.join(home, ".oyren", "lean-start.done")
-  const proof = healthCheckFile(api.folder(), env, home)
-  if (!proof || fs.existsSync(doneFile) || otherFileTab(api, proof) || !api.hasExtension(LEAN_EXTENSION)) return false
+  const proof = healthCheckFile(api.folder(), env, home, doneFile)
+  if (!proof || otherFileTab(api, proof) || !api.hasExtension(LEAN_EXTENSION)) return false
   await showFile(api, proof)
-  const column = await waitForInfoview(api)
+  const column = await waitForInfoview(api, proof)
   // Loading Lean takes a while, and a file opened in the meantime is what the person wants to see.
   if (column === null || otherFileTab(api, proof)) return false
   await closeStockWelcome(api)
@@ -186,4 +195,4 @@ async function firstView(api, { home = os.homedir(), env = process.env } = {}) {
   return (await webStarter(api, home)) || leanStart(api, home, env)
 }
 
-module.exports = { firstView, HEALTH_CHECK_SHA256 }
+module.exports = { firstView, HEALTH_CHECK_SHA256, HEALTH_CHECK_BYTES }

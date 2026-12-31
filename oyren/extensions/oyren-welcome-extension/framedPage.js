@@ -6,6 +6,19 @@ const fs = require("fs")
 const path = require("path")
 const { esc } = require("./page")
 
+// Bounds, so that reading, encoding and scanning a page can never hold up the editor's extensions: a page
+// larger than a hand-written index.html is not rendered, and a carried file, and all of them together, are
+// capped. What is over a bound stays as written, and the policy keeps it from loading.
+const MAX_PAGE_BYTES = 1024 * 1024
+const MAX_FILE_BYTES = 2 * 1024 * 1024
+const MAX_CARRIED_BYTES = 8 * 1024 * 1024
+// An opening tag longer than this is taken for text: it bounds the look ahead in a broken page.
+const MAX_TAG_CHARS = 1024
+// What may be carried, by the file's own name: a stylesheet for a <link>, a script for a <script>. Nothing
+// else in the folder can be pulled into the page, where its script could read it.
+const CARRIED = Object.freeze({ link: Object.freeze([".css"]), script: Object.freeze([".js", ".mjs"]) })
+const TOO_LARGE = '<!doctype html><meta charset="utf-8"><p style="font: 14px system-ui, sans-serif; padding: 16px">index.html is larger than 1 MB, so it is not shown here.</p>'
+
 // The frame inherits this policy, so it has to admit what the page runs inline or carries.
 const CSP = "default-src 'none'; script-src 'unsafe-inline' data:; style-src 'unsafe-inline' data:"
 
@@ -51,15 +64,6 @@ document.getElementById("reload").addEventListener("click", () => vscode.postMes
 </body></html>`
 }
 
-// An opening <link> or <script> tag (a quoted value may hold ">"; the name must end there, <script-loader>
-// is another element), or a stretch where a tag is only text: a comment, a style, a script's content.
-const INSIDE_TAG = String.raw`(?:[^>"']|"[^"]*"|'[^']*')*`
-const MARKUP = new RegExp([
-  String.raw`<!--[\s\S]*?-->`,
-  String.raw`<style(?=[\s/>])[\s\S]*?</style\s*>`,
-  String.raw`(<script(?=[\s/>])${INSIDE_TAG}>)([\s\S]*?</script\s*>)?`,
-  String.raw`<link(?=[\s/>])${INSIDE_TAG}>`,
-].join("|"), "gi")
 const ATTRIBUTE = /([^\s"'<>\/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g
 
 /** A relative reference's file path, without query and fragment; null when it has a scheme or starts at a root. */
@@ -73,19 +77,33 @@ function localPath(href) {
   }
 }
 
-/** The bytes of a file inside `folder`, links followed; null when it is missing, not a file, or outside. */
-function readInside(folder, relative) {
+/** No folder or file on the way starts with a dot, and the file's name ends as one of `endings`. */
+function carriable(inside, endings) {
+  if (inside.split(path.sep).some((part) => part.startsWith("."))) return false
+  return endings.includes(path.extname(inside).toLowerCase())
+}
+
+/**
+ * The bytes of a file inside `folder`, links followed; null when it is missing, not a file, outside, larger
+ * than `limit`, or, where `endings` is given, not a file that may be carried. The name that decides is the
+ * file's own, after links: a link called style.css to a file of another kind is not carried either.
+ */
+function readInside(folder, relative, limit, endings) {
   try {
     const root = fs.realpathSync(folder)
     const file = fs.realpathSync(path.resolve(root, relative))
-    if (!file.startsWith(root + path.sep) || !fs.statSync(file).isFile()) return null
-    return fs.readFileSync(file)
+    if (!file.startsWith(root + path.sep)) return null
+    if (endings && !carriable(path.relative(root, file), endings)) return null
+    const found = fs.statSync(file)
+    if (!found.isFile() || found.size > limit) return null
+    const bytes = fs.readFileSync(file)
+    return bytes.length > limit ? null : bytes
   } catch {
     return null
   }
 }
 
-function inlineTag(tag, name, folder) {
+function inlineTag(tag, name, folder, budget) {
   const attributes = new Map()
   const start = name.length + 1
   for (const found of tag.slice(start).matchAll(ATTRIBUTE)) {
@@ -99,8 +117,9 @@ function inlineTag(tag, name, folder) {
   const key = link ? "href" : "src"
   const reference = attributes.get(key)
   const relative = reference && localPath(reference.value)
-  const bytes = relative && readInside(folder, relative)
+  const bytes = relative && readInside(folder, relative, Math.min(MAX_FILE_BYTES, budget.left), CARRIED[link ? "link" : "script"])
   if (!bytes) return tag
+  budget.left -= bytes.length
   const type = link ? "text/css" : "text/javascript"
   const address = `data:${type};charset=utf-8;base64,${bytes.toString("base64")}`
   return `${tag.slice(0, reference.from)}${key}="${address}"${tag.slice(reference.from + reference.length)}`
@@ -112,18 +131,93 @@ function inlineTag(tag, name, folder) {
  * written, and the policy keeps it from loading.
  */
 function inlineLocal(html, folder) {
-  return html.replace(MARKUP, (found, scriptTag, scriptRest = "") => {
-    if (scriptTag) return inlineTag(scriptTag, "script", folder) + scriptRest
-    return /^<link/i.test(found) ? inlineTag(found, "link", folder) : found
-  })
+  const budget = { left: MAX_CARRIED_BYTES }
+  let out = ""
+  let at = 0
+  // One pass, each character looked at a bounded number of times, whatever the page holds.
+  for (;;) {
+    const open = html.indexOf("<", at)
+    if (open === -1) break
+    if (html.startsWith("<!--", open)) {
+      const end = html.indexOf("-->", open + 4)
+      if (end === -1) break // the rest is one comment
+      at = copyTo(end + 3)
+    } else if (isTag(html, open, "style")) {
+      const end = indexOfClosing(html, "style", open)
+      if (end === -1) break // the rest is this style's text
+      at = copyTo(end)
+    } else if (isTag(html, open, "script") || isTag(html, open, "link")) {
+      const name = isTag(html, open, "link") ? "link" : "script"
+      const end = tagEnd(html, open)
+      if (end === -1) {
+        at = copyTo(open + 1) // no end in reach: only text
+        continue
+      }
+      out += html.slice(at, open) + inlineTag(html.slice(open, end), name, folder, budget)
+      at = end
+      if (name === "script") {
+        const close = indexOfClosing(html, "script", at)
+        if (close === -1) break // the rest is this script's text
+        at = copyTo(close)
+      }
+    } else {
+      at = copyTo(open + 1)
+    }
+  }
+  return out + html.slice(at)
+
+  function copyTo(end) {
+    out += html.slice(at, end)
+    return end
+  }
+}
+
+/** `<name` at `open`, the name ending there: <script-loader> is another element. */
+function isTag(html, open, name) {
+  if (html.substr(open + 1, name.length).toLowerCase() !== name) return false
+  return /[\s/>]/.test(html.charAt(open + 1 + name.length))
+}
+
+/** Just past the ">" that ends the tag opening at `open` (a quoted value may hold ">"), or -1 when none is in reach. */
+function tagEnd(html, open) {
+  const limit = Math.min(html.length, open + MAX_TAG_CHARS)
+  let quote = ""
+  for (let i = open; i < limit; i += 1) {
+    const char = html[i]
+    if (quote) {
+      if (char === quote) quote = ""
+    } else if (char === '"' || char === "'") quote = char
+    else if (char === ">") return i + 1
+  }
+  return -1
+}
+
+/** Where the next `</name` starts at or after `from`, in any case of letters; -1 when there is none. */
+function indexOfClosing(html, name, from) {
+  const closing = new RegExp(`</${name}`, "gi")
+  closing.lastIndex = from
+  const found = closing.exec(html)
+  return found ? found.index : -1
 }
 
 /** The folder's index.html as it is now, or an empty page. */
 function previewPage(folder) {
-  const index = folder ? readInside(folder, "index.html") : null
+  if (folder && tooLarge(folder)) return TOO_LARGE
+  const index = folder ? readInside(folder, "index.html", MAX_PAGE_BYTES) : null
   if (!index) return ""
   const html = index.toString("utf8")
   return inlineLocal(html.charCodeAt(0) === 0xfeff ? html.slice(1) : html, folder)
+}
+
+/** An index.html that is there, inside the folder, and over the page's bound. */
+function tooLarge(folder) {
+  try {
+    const root = fs.realpathSync(folder)
+    const file = fs.realpathSync(path.join(root, "index.html"))
+    return file.startsWith(root + path.sep) && fs.statSync(file).size > MAX_PAGE_BYTES
+  } catch {
+    return false
+  }
 }
 
 const startHerePage = () => fs.readFileSync(path.join(__dirname, "media", "start-here.html"), "utf8")
@@ -181,4 +275,4 @@ function restoreFramedPages(api) {
   })
 }
 
-module.exports = { renderFramedPage, inlineLocal, openFramedPage, restoreFramedPages }
+module.exports = { renderFramedPage, inlineLocal, openFramedPage, restoreFramedPages, MAX_PAGE_BYTES, MAX_FILE_BYTES, MAX_CARRIED_BYTES }
