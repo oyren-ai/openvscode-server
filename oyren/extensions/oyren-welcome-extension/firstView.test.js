@@ -303,6 +303,44 @@ test("a tab somebody opens while the editor is asked for its layout keeps everyt
   assert.equal(editor.panels[0].disposed, false)
 })
 
+test("a limit on open tabs that is switched on while the editor is asked for its layout keeps the two columns too", async (t) => {
+  const { editor, start } = starter(t, { tabs: [STOCK] })
+  await start()
+  editor.api.executeCommand = async (command) => {
+    editor.calls.push([command])
+    editor.api.setTabLimit(true)
+    return { orientation: 0, groups: [{ size: 220 }, { size: 220 }] }
+  }
+  const before = editor.calls.length
+  await report(editor.panels[0], 220)
+  assert.deepEqual(editor.calls.slice(before), [[LAYOUT]])
+  assert.deepEqual(layout(editor), [[1, ["index.html"]], [2, ["Preview"]]])
+  assert.equal(editor.panels.length, 1)
+  assert.equal(editor.panels[0].disposed, false)
+})
+
+test("an empty column anywhere, as in a second window beside the Preview, is not this view's two columns", async (t) => {
+  // The editor counts the columns of all its windows in one list; its layout answers for the active window only.
+  for (const viewColumn of [3, 2]) {
+    const { editor, start } = starter(t, { tabs: [STOCK] })
+    await start()
+    if (viewColumn === 2) {
+      // The Preview in a window of its own with an empty column beside it: index.html, the Preview, nothing.
+      editor.api.tabGroups.all.push({ viewColumn: 3, tabs: [] })
+    } else {
+      editor.api.tabGroups.all.splice(1, 0, { viewColumn: 2, tabs: [] })
+      editor.api.tabGroups.all[2].viewColumn = 3
+      editor.api.tabGroups.all[1].viewColumn = 2
+    }
+    const before = editor.calls.length
+    const tabs = layout(editor)
+    await report(editor.panels[0], 220)
+    assert.deepEqual(editor.calls.slice(before), [], String(viewColumn))
+    assert.deepEqual(layout(editor), tabs, String(viewColumn))
+    assert.equal(editor.panels.length, 1, String(viewColumn))
+  }
+})
+
 test("with a limit on open tabs the two columns stay: a tab that is opened could close another", async (t) => {
   const home = tempDir(t)
   const workspace = path.join(home, "workspace")

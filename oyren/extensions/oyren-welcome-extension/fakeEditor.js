@@ -49,6 +49,8 @@ function fakeEditor({ folder = null, tabs = [], extensions = [], commands = {}, 
       }
     },
     tabLimit: () => tabLimit,
+    /** For a test: somebody switches the limit on open tabs on or off. */
+    setTabLimit: (on) => void (tabLimit = on),
     hasExtension: (id) => extensions.includes(id),
     agentChatEnabled: () => false,
     showOnStartup: () => true,
