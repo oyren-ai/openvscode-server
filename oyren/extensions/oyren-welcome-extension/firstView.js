@@ -3,7 +3,7 @@
 //   A. A starter project: a marker, written just before the editor loads, names the open folder. Its
 //      index.html opens in column one and its Preview (framedPage.js) in column two. In a window too
 //      narrow for two columns the Preview is then opened in column one instead, in front of index.html,
-//      as long as the window still holds exactly those two tabs.
+//      as long as the editor area is still exactly those two tabs side by side (oneColumn).
 //   B. The built-in Lean starter with the health check in Basic.lean, not shown before: Basic.lean in
 //      column one, the Infoview, then the done file, then the "Start here" page in front of the Infoview.
 // The only files written are the two done files in ~/.oyren, which keep a view from being shown twice.
@@ -20,6 +20,8 @@ const COLUMN_TWO = 2
 // Two columns need room. A Preview that comes out narrower than this shows less than a phone does (the
 // editor as a tile beside the chat leaves each column about 220 px), so the window gets one column.
 const PREVIEW_MIN_WIDTH = 320
+// Two columns count as of one width while the larger is at most this many times the smaller.
+const EVEN_SPLIT = 1.25
 
 const MARKER_MAX_AGE_S = 10 * 60
 const MARKER_MAX_AHEAD_S = 60
@@ -100,6 +102,40 @@ function stillAsOpened(api, index) {
   return files.length === 1 && files[0] === index && String(page[0].input?.viewType).endsWith(PREVIEW_VIEW_TYPE)
 }
 
+/**
+ * The editor area as the split left it, by the editor's own layout: two groups side by side, neither split
+ * again, and of about one width (a double click on a tab makes its group large and leaves the other its
+ * least width, which is not a narrow window). The sizes may be pixels or shares: only their ratio is used.
+ */
+function sideBySide(layout) {
+  if (layout?.orientation !== 0 || !Array.isArray(layout.groups) || layout.groups.length !== 2) return false
+  const sizes = layout.groups.map((group) => (group && !group.groups ? group.size : NaN))
+  if (!sizes.every((size) => typeof size === "number" && Number.isFinite(size) && size > 0)) return false
+  return Math.max(...sizes) <= Math.min(...sizes) * EVEN_SPLIT
+}
+
+/**
+ * One column for a window too narrow for two: a new Preview tab in column one, then the first one goes, and
+ * its emptied column with it. Not a moved tab: the editor keeps a tab it opens, but shows a moved one as its
+ * column's passing tab, which the next file somebody opens would replace. The new tab is opened first, so a
+ * failure leaves the first where it is, and without the keyboard, as another extension's question may be up
+ * in front of the window.
+ *
+ * The Preview's page takes a moment to load, and its width is known only then. So this runs only while the
+ * editor area is still exactly what the first view opened: the two tabs, each alone in its column
+ * (stillAsOpened), and the columns side by side and of one width (sideBySide), which the tabs' numbers do
+ * not show: a Preview dragged below index.html, or into a window of its own, is in a "second" group too. The
+ * tabs are looked at again after the editor has answered. With a limit on open tabs nothing is done: a tab
+ * that is opened could close another.
+ */
+async function oneColumn(api, panel, index) {
+  if (api.tabLimit() || !stillAsOpened(api, index)) return
+  const layout = await api.executeCommand("vscode.getEditorLayout")
+  if (!sideBySide(layout) || !stillAsOpened(api, index)) return
+  openFramedPage(api, "preview", COLUMN_ONE)
+  panel.dispose()
+}
+
 async function webStarter(api, home) {
   const markerFile = path.join(home, ".oyren", "first-view.json")
   const doneFile = path.join(home, ".oyren", "first-view.done.json")
@@ -128,13 +164,10 @@ async function webStarter(api, home) {
   await showFile(api, index)
   openFramedPage(api, "preview", COLUMN_TWO, {
     onWidth: (panel, width) => {
-      if (width >= PREVIEW_MIN_WIDTH || !stillAsOpened(api, index)) return
-      // A new tab in column one, then the first one goes, and its emptied column with it. Not a moved tab:
-      // the editor keeps a tab it opens, but shows a moved one as its column's passing tab, which the next
-      // file somebody opens would replace. The new tab is opened first, so a failure leaves the first where
-      // it is, and without the keyboard, as another extension's question may be up in front of the window.
-      openFramedPage(api, "preview", COLUMN_ONE)
-      panel.dispose()
+      if (width >= PREVIEW_MIN_WIDTH) return
+      oneColumn(api, panel, index).catch((err) => {
+        console.error(`oyren-welcome: the narrow window keeps its two columns: ${err && err.message}`)
+      })
     },
   })
   return true
