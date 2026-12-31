@@ -47,8 +47,11 @@ test("the mirror still matches the hosted source files", { skip: hosted ? false 
   const views = read("views")
   assert.deepEqual(list(views, "WORKBENCH_VIEWS"), DOCK)
   assert.deepEqual(list(views, "STREAM_WINDOW_VIEWS").filter((view) => !NOT_IN_THE_IMAGE.includes(view)), OPENED_BY_COMMAND)
-  const labelBlock = read("labels").match(/WORKBENCH_LABELS[^{]*\{([^}]*)\}/)[1]
-  const labels = Object.fromEntries([...labelBlock.matchAll(/(\w+):\s*"([^"]*)"/g)].map((m) => [m[1], m[2]]))
+  // The hosted list of apps: one entry a line, `id: { name: "…", …`. A paired computer's other name for an
+  // app (`onDevice`) stands further along its line and is not a Codespace's.
+  const appList = read("apps").match(/export const WORKBENCH_APPS = \{\n([\s\S]*?)\n\} satisfies/)[1]
+  const labels = Object.fromEntries([...appList.matchAll(/^\s*(\w+):\s*\{\s*name:\s*"([^"]*)"/gm)].map((m) => [m[1], m[2]]))
+  assert.ok(Object.keys(labels).length >= CODESPACE_APPS.length, "the hosted list was read")
   for (const app of CODESPACE_APPS) assert.equal(labels[app.id], app.label, app.id)
   const brand = read("brandPaths")
   for (const name of ["ZED_MARK", "DEEPSEEK_MARK", "VSCODE_MARK"]) {

@@ -1,9 +1,10 @@
 // The apps of a Codespace, as its dock shows them: a mirror of the hosted registry in
-// oyren-ai-codespace (mirrored from dev 84236647, 2026-11-27). Keep it in step with these files;
+// oyren-ai-codespace (mirrored from dev 84236647, 2026-11-27; compared again with dev 2cb79e65,
+// 2026-12-31, where the names had moved into workbenchApps.ts). Keep it in step with these files;
 // codespaceApps.test.js pins the mirror and, given OYREN_CODESPACE_REPO, diffs it against them:
 //   workbenchViews.ts      WORKBENCH_VIEWS (the dock, in order), STREAM_WINDOW_VIEWS (windows that
 //                          exist only once a command opens them)
-//   WorkbenchAppIcons.tsx  WORKBENCH_LABELS (one name per app, everywhere)
+//   workbenchApps.ts       WORKBENCH_APPS (the one list of apps: one name per app, everywhere)
 //   info/appInfo.ts        APP_INFO (the blurbs below shorten its General pages)
 //   icons/tiles.tsx and icons/brandPaths.ts  the tiles (tiles.js, brandMarks.js)
 // Home is chrome rather than an app, and "fleet" now opens Chat, so neither is listed. Slides and
@@ -17,7 +18,7 @@ const { TILES } = require("./tiles")
 const WORKBENCH = "hosted/src/components/workspaces/workspace-detail/containers/workbench"
 const HOSTED_SOURCES = Object.freeze({
   views: "hosted/packages/chat/src/components/workspaces/workspace-detail/containers/workbench/workbenchViews.ts",
-  labels: `${WORKBENCH}/WorkbenchAppIcons.tsx`,
+  apps: `${WORKBENCH}/workbenchApps.ts`,
   info: `${WORKBENCH}/info/appInfo.ts`,
   tiles: `${WORKBENCH}/icons/tiles.tsx`,
   brandPaths: `${WORKBENCH}/icons/brandPaths.ts`,
