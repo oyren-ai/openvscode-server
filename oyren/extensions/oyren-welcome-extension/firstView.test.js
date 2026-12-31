@@ -84,6 +84,303 @@ test("a fresh marker: claimed first, then index.html in column one and the Previ
   assert.match(editor.panels[0].webview.html, /Build something great\./)
 })
 
+const layout = (editor) => editor.api.tabGroups.all.map((group) => [group.viewColumn, group.tabs.map((tab) => tab.label)])
+/** What the Preview's own tab reports once it is there, and then everything that report starts. */
+async function report(panel, width) {
+  panel.receive({ type: "width", value: width })
+  for (let turn = 0; turn < 5; turn++) await new Promise((resolve) => setImmediate(resolve))
+}
+const LAYOUT = "vscode.getEditorLayout"
+
+test("in a narrow window the Preview is opened anew in the code's column, in front of index.html, without the keyboard, and the first one goes", async (t) => {
+  const { editor, start } = starter(t, { tabs: [STOCK] })
+  await start()
+  const before = editor.calls.length
+  // What the Preview's own tab reports once it is there: 220 px is what a tile beside the chat leaves each of two columns.
+  await report(editor.panels[0], 220)
+  // A new tab (the editor keeps a tab it opens; one it moves is its column's passing tab, which the next file would replace).
+  // The editor is asked how its columns stand; only then is the new tab opened, and the first one closed in the same step.
+  assert.deepEqual(editor.calls.slice(before), [[LAYOUT], ["panel", "Preview", 1, true]])
+  assert.deepEqual(layout(editor), [[1, ["index.html", "Preview"]]])
+  assert.equal(editor.panels[0].disposed, true)
+  assert.equal(editor.panels[1].disposed, false)
+  assert.match(editor.panels[1].webview.html, /Build something great\./)
+})
+
+test("with room for two columns they stay, at exactly the least width too", async (t) => {
+  for (const width of [320, 412, 832]) {
+    const { editor, start } = starter(t, { tabs: [STOCK] })
+    await start()
+    const before = editor.calls.length
+    await report(editor.panels[0], width)
+    assert.deepEqual(editor.calls.slice(before), [], String(width))
+    assert.deepEqual(layout(editor), [[1, ["index.html"]], [2, ["Preview"]]], String(width))
+    assert.equal(editor.panels.length, 1, String(width))
+  }
+})
+
+test("the window's width is asked once: a later report, as after a reload in a tab made narrow by hand, changes nothing", async (t) => {
+  const { editor, start } = starter(t, { tabs: [STOCK] })
+  await start()
+  await report(editor.panels[0], 640)
+  const before = editor.calls.length
+  editor.panels[0].receive({ type: "reload" })
+  await report(editor.panels[0], 200)
+  assert.deepEqual(editor.calls.slice(before), [])
+  assert.equal(editor.panels.length, 1)
+  assert.equal(editor.panels[0].disposed, false)
+})
+
+test("after the change a report from the new tab, its first or one after a reload, changes nothing", async (t) => {
+  const { editor, start } = starter(t, { tabs: [STOCK] })
+  await start()
+  await report(editor.panels[0], 220)
+  const before = editor.calls.length
+  await report(editor.panels[1], 200)
+  editor.panels[1].receive({ type: "reload" })
+  await report(editor.panels[1], 200)
+  assert.deepEqual(editor.calls.slice(before), [])
+  assert.deepEqual(layout(editor), [[1, ["index.html", "Preview"]]])
+  assert.equal(editor.panels.length, 2)
+  assert.equal(editor.panels[1].disposed, false)
+})
+
+// Only a layout that is still exactly what this view opened is changed: whatever somebody did meanwhile is theirs.
+test("a file somebody opened before the report keeps everything where it is, in either column", async (t) => {
+  for (const column of [1, 2]) {
+    const { editor, start } = starter(t, { tabs: [STOCK] })
+    await start()
+    await editor.api.showTextDocument(fileUri("/elsewhere/notes.md"), { viewColumn: column, preview: true })
+    const before = editor.calls.length
+    const tabs = layout(editor)
+    await report(editor.panels[0], 220)
+    assert.deepEqual(editor.calls.slice(before), [], `column ${column}`)
+    assert.deepEqual(layout(editor), tabs, `column ${column}`)
+    assert.equal(editor.panels[0].disposed, false, `column ${column}`)
+    assert.equal(editor.panels.length, 1, `column ${column}`)
+  }
+})
+
+test("with index.html closed, or the Preview closed or in another column, before the report nothing is opened or closed", async (t) => {
+  const closeIndex = async (editor) => editor.api.closeTabs(editor.api.tabGroups.all.flatMap((group) => group.tabs).filter((tab) => tab.label === "index.html"))
+  const closePreview = async (editor) => editor.panels[0].dispose()
+  const thirdColumn = async (editor) => {
+    const [preview] = editor.api.tabGroups.all.find((group) => group.viewColumn === 2).tabs
+    await editor.api.closeTabs([preview])
+    editor.addTab(3, preview)
+  }
+  for (const [name, change] of Object.entries({ closeIndex, closePreview, thirdColumn })) {
+    const { editor, start } = starter(t, { tabs: [STOCK] })
+    await start()
+    await change(editor)
+    const before = editor.calls.length
+    const tabs = layout(editor)
+    await report(editor.panels[0], 220)
+    assert.deepEqual(editor.calls.slice(before), [], name)
+    assert.deepEqual(layout(editor), tabs, name)
+    assert.equal(editor.panels.length, 1, name)
+  }
+})
+
+// Each part of "exactly what this view opened" on its own, with the other two as they were.
+test("a third column, another file or a diff alone in column one, another tab or a lookalike of the Preview alone in column two: each keeps everything where it is", async (t) => {
+  const column = (editor, viewColumn) => editor.api.tabGroups.all.find((group) => group.viewColumn === viewColumn)
+  const thirdColumn = async (editor) => editor.addTab(3, userTab("/elsewhere/notes.md"))
+  const otherFileInColumnOne = async (editor) => {
+    await editor.api.closeTabs(column(editor, 1).tabs)
+    editor.addTab(1, userTab("/elsewhere/notes.md"))
+  }
+  // The panel itself is left open and goes on reporting: only the tab in its column is somebody else's.
+  const otherTabInColumnTwo = async (editor) => void column(editor, 2).tabs.splice(0, 1, userTab("/elsewhere/notes.md"))
+  // A diff of index.html against itself names no other file, and is still not the tab this view opened.
+  const diffAloneInColumnOne = async (editor) => {
+    const [code] = column(editor, 1).tabs
+    const uri = code.input.uri
+    column(editor, 1).tabs.splice(0, 1, { label: "index.html (diff)", input: { original: uri, modified: uri } })
+  }
+  // Another extension's tab whose type only ends as the Preview's does, or is the Preview's without what the
+  // editor puts before a webview's type, or that also shows a file (a custom editor does), is not the Preview.
+  const lookalike = (input) => async (editor) => void column(editor, 2).tabs.splice(0, 1, { label: "Preview", input })
+  const typeEndsTheSame = lookalike({ viewType: "other.oyren.firstView.preview" })
+  const typeWithoutItsPrefix = lookalike({ viewType: "oyren.firstView.preview" })
+  const typeWithMoreInFront = lookalike({ viewType: "other-mainThreadWebview-oyren.firstView.preview" })
+  const customEditorOfThatType = lookalike({ viewType: "mainThreadWebview-oyren.firstView.preview", uri: fileUri("/elsewhere/page.html") })
+  for (const [name, change] of Object.entries({
+    thirdColumn, otherFileInColumnOne, otherTabInColumnTwo, diffAloneInColumnOne,
+    typeEndsTheSame, typeWithoutItsPrefix, typeWithMoreInFront, customEditorOfThatType,
+  })) {
+    const { editor, start } = starter(t, { tabs: [STOCK] })
+    await start()
+    await change(editor)
+    const before = editor.calls.length
+    const tabs = layout(editor)
+    // Two columns of one tab each stand in every case but the third column's: only the named part differs.
+    if (name !== "thirdColumn") assert.deepEqual(tabs.map(([, labels]) => labels.length), [1, 1], name)
+    await report(editor.panels[0], 220)
+    assert.deepEqual(editor.calls.slice(before), [], name)
+    assert.deepEqual(layout(editor), tabs, name)
+    assert.equal(editor.panels.length, 1, name)
+    assert.equal(editor.panels[0].disposed, false, name)
+  }
+})
+
+test("a new Preview that cannot be opened leaves the first one where it is", async (t) => {
+  const logged = []
+  t.mock.method(console, "error", (line) => void logged.push(line))
+  const { editor, start } = starter(t, { tabs: [STOCK] })
+  await start()
+  const create = editor.api.createPanel
+  const asked = []
+  editor.api.createPanel = (viewType, title, where) => {
+    asked.push([title, where.viewColumn, where.preserveFocus])
+    throw new Error("no panel")
+  }
+  await assert.doesNotReject(report(editor.panels[0], 220))
+  editor.api.createPanel = create
+  // The new tab was really asked for, and it is that failure that was logged.
+  assert.deepEqual(asked, [["Preview", 1, true]])
+  assert.equal(logged.length, 1)
+  assert.match(logged[0], /no panel/)
+  assert.equal(editor.panels[0].disposed, false)
+  assert.deepEqual(layout(editor), [[1, ["index.html"]], [2, ["Preview"]]])
+})
+
+// The tabs can stand as they were opened while the columns do not: then the editor's own layout says so.
+test("a Preview dragged below index.html or into a window of its own, a column split again or made larger: the columns are not as the split left them, and nothing changes", async (t) => {
+  const answers = {
+    below: { orientation: 1, groups: [{ size: 0.5 }, { size: 0.5 }] },
+    ownWindow: { orientation: 0, groups: [{ size: 1 }] },
+    splitAgain: { orientation: 0, groups: [{ size: 0.5 }, { size: 0.5, groups: [{ size: 0.5 }, { size: 0.5 }] }] },
+    three: { orientation: 0, groups: [{ size: 0.3 }, { size: 0.3 }, { size: 0.4 }] },
+    // A double click on the index.html tab makes its column large and leaves the Preview its least width.
+    oneMadeLarge: { orientation: 0, groups: [{ size: 580 }, { size: 220 }] },
+    // The same double click in a window that was narrow already.
+    oneMadeLargeInANarrowWindow: { orientation: 0, groups: [{ size: 260 }, { size: 220 }] },
+    // The divider dragged 20 px.
+    dividerDragged: { orientation: 0, groups: [{ size: 350 }, { size: 310 }] },
+    justOverAHundredth: { orientation: 0, groups: [{ size: 203 }, { size: 200 }] },
+    noSizes: { orientation: 0, groups: [{}, {}] },
+    zeroSizes: { orientation: 0, groups: [{ size: 0 }, { size: 0 }] },
+    sizesAsText: { orientation: 0, groups: [{ size: "220" }, { size: "220" }] },
+    oneSizeMissing: { orientation: 0, groups: [{ size: 220 }, {}] },
+    nothing: undefined,
+    notALayout: { orientation: 0 },
+  }
+  for (const [name, answer] of Object.entries(answers)) {
+    const { editor, start } = starter(t, { tabs: [STOCK] })
+    await start()
+    editor.api.executeCommand = async (command) => {
+      editor.calls.push([command])
+      return answer
+    }
+    const before = editor.calls.length
+    const tabs = layout(editor)
+    await report(editor.panels[0], 220)
+    assert.deepEqual(editor.calls.slice(before), [[LAYOUT]], name)
+    assert.deepEqual(layout(editor), tabs, name)
+    assert.equal(editor.panels.length, 1, name)
+    assert.equal(editor.panels[0].disposed, false, name)
+  }
+})
+
+test("the columns' sizes may come in pixels or in shares: two of one width, to a hundredth, are the split as the editor made it", async (t) => {
+  for (const sizes of [[220, 220], [0.5, 0.5], [219, 221], [200, 202]]) {
+    const { editor, start } = starter(t, { tabs: [STOCK] })
+    await start()
+    editor.api.executeCommand = async (command) => {
+      editor.calls.push([command])
+      return { orientation: 0, groups: sizes.map((size) => ({ size })) }
+    }
+    await report(editor.panels[0], 220)
+    assert.deepEqual(layout(editor), [[1, ["index.html", "Preview"]]], String(sizes))
+    assert.equal(editor.panels.length, 2, String(sizes))
+  }
+})
+
+test("a tab somebody opens while the editor is asked for its layout keeps everything where it is", async (t) => {
+  const { editor, start } = starter(t, { tabs: [STOCK] })
+  await start()
+  editor.api.executeCommand = async (command) => {
+    editor.calls.push([command])
+    editor.addTab(1, userTab("/elsewhere/notes.md"))
+    return { orientation: 0, groups: [{ size: 0.5 }, { size: 0.5 }] }
+  }
+  const before = editor.calls.length
+  await report(editor.panels[0], 220)
+  assert.deepEqual(editor.calls.slice(before), [[LAYOUT]])
+  assert.deepEqual(layout(editor), [[1, ["index.html", "notes.md"]], [2, ["Preview"]]])
+  assert.equal(editor.panels.length, 1)
+  assert.equal(editor.panels[0].disposed, false)
+})
+
+test("a limit on open tabs that is switched on while the editor is asked for its layout keeps the two columns too", async (t) => {
+  const { editor, start } = starter(t, { tabs: [STOCK] })
+  await start()
+  editor.api.executeCommand = async (command) => {
+    editor.calls.push([command])
+    editor.api.setTabLimit(true)
+    return { orientation: 0, groups: [{ size: 220 }, { size: 220 }] }
+  }
+  const before = editor.calls.length
+  await report(editor.panels[0], 220)
+  assert.deepEqual(editor.calls.slice(before), [[LAYOUT]])
+  assert.deepEqual(layout(editor), [[1, ["index.html"]], [2, ["Preview"]]])
+  assert.equal(editor.panels.length, 1)
+  assert.equal(editor.panels[0].disposed, false)
+})
+
+test("an empty column anywhere, as in a second window beside the Preview, is not this view's two columns", async (t) => {
+  // The editor counts the columns of all its windows in one list; its layout answers for the active window only.
+  for (const viewColumn of [3, 2]) {
+    const { editor, start } = starter(t, { tabs: [STOCK] })
+    await start()
+    if (viewColumn === 2) {
+      // The Preview in a window of its own with an empty column beside it: index.html, the Preview, nothing.
+      editor.api.tabGroups.all.push({ viewColumn: 3, tabs: [] })
+    } else {
+      editor.api.tabGroups.all.splice(1, 0, { viewColumn: 2, tabs: [] })
+      editor.api.tabGroups.all[2].viewColumn = 3
+      editor.api.tabGroups.all[1].viewColumn = 2
+    }
+    const before = editor.calls.length
+    const tabs = layout(editor)
+    await report(editor.panels[0], 220)
+    assert.deepEqual(editor.calls.slice(before), [], String(viewColumn))
+    assert.deepEqual(layout(editor), tabs, String(viewColumn))
+    assert.equal(editor.panels.length, 1, String(viewColumn))
+  }
+})
+
+test("with a limit on open tabs the two columns stay: a tab that is opened could close another", async (t) => {
+  const home = tempDir(t)
+  const workspace = path.join(home, "workspace")
+  fs.mkdirSync(path.join(home, ".oyren"))
+  fs.mkdirSync(workspace)
+  fs.writeFileSync(path.join(workspace, "index.html"), "<h1>Build something great.</h1>")
+  const editor = fakeEditor({ folder: workspace, tabs: [STOCK], tabLimit: true })
+  const at = editor.api.now() / 1000 - 30
+  fs.writeFileSync(path.join(home, ".oyren", "first-view.json"), JSON.stringify({ v: 1, layout: "web-starter", folder: workspace, open: "index.html", at }))
+  await startWith(editor, { home, env: {} })
+  const before = editor.calls.length
+  await report(editor.panels[0], 220)
+  assert.deepEqual(editor.calls.slice(before), [])
+  assert.deepEqual(layout(editor), [[1, ["index.html"]], [2, ["Preview"]]])
+  assert.equal(editor.panels.length, 1)
+})
+
+test("a layout the editor cannot give is logged, and the two columns stay", async (t) => {
+  const logged = []
+  t.mock.method(console, "error", (line) => void logged.push(line))
+  const { editor, start } = starter(t, { tabs: [STOCK] })
+  await start()
+  editor.api.executeCommand = async () => { throw new Error("no such command") }
+  await assert.doesNotReject(report(editor.panels[0], 220))
+  assert.equal(logged.length, 1)
+  assert.match(logged[0], /^oyren-welcome: .*no such command/)
+  assert.deepEqual(layout(editor), [[1, ["index.html"]], [2, ["Preview"]]])
+  assert.equal(editor.panels[0].disposed, false)
+})
+
 test("with no marker the start is today's, and nothing is written", async (t) => {
   const { home, editor, start } = starter(t, { text: null })
   await start()

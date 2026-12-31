@@ -1,7 +1,9 @@
 // The first view of a new Codespace: two layouts, each arranged only when every one of its conditions
 // holds. Otherwise, and on any error (startup.js catches it), the start is unchanged.
 //   A. A starter project: a marker, written just before the editor loads, names the open folder. Its
-//      index.html opens in column one and its Preview (framedPage.js) in column two.
+//      index.html opens in column one and its Preview (framedPage.js) in column two. In a window too
+//      narrow for two columns the Preview is then opened in column one instead, in front of index.html,
+//      as long as the editor area is still exactly those two tabs side by side (oneColumn).
 //   B. The built-in Lean starter with the health check in Basic.lean, not shown before: Basic.lean in
 //      column one, the Infoview, then the done file, then the "Start here" page in front of the Infoview.
 // The only files written are the two done files in ~/.oyren, which keep a view from being shown twice.
@@ -10,10 +12,18 @@ const fs = require("fs")
 const os = require("os")
 const path = require("path")
 const { isStockWelcome } = require("./startup")
-const { openFramedPage } = require("./framedPage")
+const { openFramedPage, PREVIEW_VIEW_TYPE } = require("./framedPage")
 
 const COLUMN_ONE = 1 // vscode.ViewColumn.One
 const COLUMN_TWO = 2
+
+// Two columns need room. A Preview that comes out narrower than this shows less than a phone does (the
+// editor as a tile beside the chat leaves each column about 220 px), so the window gets one column.
+const PREVIEW_MIN_WIDTH = 320
+// Two columns count as of one width while the larger is at most this many times the smaller. The editor's own
+// split of an area that is taller than a column's least height differs by a pixel at most; a divider somebody
+// dragged, or a column made large, differs by more.
+const EVEN_SPLIT = 1.01
 
 const MARKER_MAX_AGE_S = 10 * 60
 const MARKER_MAX_AHEAD_S = 60
@@ -24,6 +34,7 @@ const HEALTH_CHECK_SHA256 = "7f745236ea1cb33ab608aafcaeadf8cec693a6f6981303e82f1
 const HEALTH_CHECK_BYTES = 323
 const LEAN_EXTENSION = "leanprover.lean4"
 const INFOVIEW_VIEW_TYPE = "lean4_infoview" // the tab API puts "mainThreadWebview-" before it
+const WEBVIEW_TAB_PREFIX = "mainThreadWebview-"
 const INFOVIEW_WAIT_MS = 60_000
 const INFOVIEW_POLL_MS = 500
 
@@ -78,6 +89,65 @@ function isFile(file) {
   }
 }
 
+/**
+ * Whether the editor still holds exactly what this view opened: two columns in all, a tab that shows the
+ * file at index.html's path and no other file alone in column one, and the Preview alone in column two. Only
+ * then is the layout ours to change. A tab somebody opened, moved or closed in the meantime is theirs, and so
+ * is everything beside it. (The file is known by its path: another showing of that same file, such as a
+ * revision of it, counts as the file.)
+ */
+function stillAsOpened(api, index) {
+  // All the editor's columns, of every window, and empty ones too: this view's are two, and both hold a tab.
+  const groups = api.tabGroups.all
+  if (groups.length !== 2) return false
+  const tabsIn = (column) => groups.find((group) => group.viewColumn === column)?.tabs ?? []
+  const code = tabsIn(COLUMN_ONE)
+  const page = tabsIn(COLUMN_TWO)
+  if (code.length !== 1 || page.length !== 1) return false
+  const files = tabFiles(code[0].input)
+  if (files.length !== 1 || files[0] !== index) return false
+  // The Preview's tab: a webview tab of exactly its type (the editor puts WEBVIEW_TAB_PREFIX before a webview's
+  // type in its tab list) that shows no file. A custom editor has a type and a file.
+  const shown = page[0].input
+  return shown?.viewType === WEBVIEW_TAB_PREFIX + PREVIEW_VIEW_TYPE && shown.uri === undefined
+}
+
+/**
+ * The editor area as the split left it, by the editor's own layout: two groups side by side, neither split
+ * again, and of one width to a hundredth. A divider somebody dragged, or a group made large by a double click
+ * on its tab, is not that. The sizes may be pixels or shares: only their ratio is used.
+ */
+function sideBySide(layout) {
+  if (layout?.orientation !== 0 || !Array.isArray(layout.groups) || layout.groups.length !== 2) return false
+  const sizes = layout.groups.map((group) => (group && !group.groups ? group.size : NaN))
+  if (!sizes.every((size) => typeof size === "number" && Number.isFinite(size) && size > 0)) return false
+  return Math.max(...sizes) <= Math.min(...sizes) * EVEN_SPLIT
+}
+
+/**
+ * One column for a window too narrow for two: a new Preview tab in column one, then the first one goes, and
+ * its emptied column with it, in one step. Not a moved tab: the editor keeps a tab it opens, but shows a moved
+ * one as its column's passing tab, which the next file somebody opens would replace. The new tab is asked for
+ * first, so when the editor refuses it the first one stays; it is the same page, opened by the same call that
+ * opened the first a moment before. One step, and not "close the first when the new one has loaded": between
+ * two steps the window could be changed again, and the second would then act on a layout nobody looked at.
+ * The new tab is opened without the keyboard, as another extension's question may be up in front of the window.
+ *
+ * The Preview's page takes a moment to load, and its width is known only then. So this runs only while the
+ * editor area is still exactly what the first view opened: the two tabs, each alone in its column
+ * (stillAsOpened), and the columns side by side and of one width (sideBySide), which the tabs' numbers do
+ * not show: a Preview dragged below index.html, or into a window of its own, is in a "second" group too. The
+ * tabs and the limit on open tabs are looked at again after the editor has answered. With such a limit nothing
+ * is done: a tab that is opened could close another.
+ */
+async function oneColumn(api, panel, index) {
+  if (api.tabLimit() || !stillAsOpened(api, index)) return
+  const layout = await api.executeCommand("vscode.getEditorLayout")
+  if (api.tabLimit() || !sideBySide(layout) || !stillAsOpened(api, index)) return
+  openFramedPage(api, "preview", COLUMN_ONE)
+  panel.dispose()
+}
+
 async function webStarter(api, home) {
   const markerFile = path.join(home, ".oyren", "first-view.json")
   const doneFile = path.join(home, ".oyren", "first-view.done.json")
@@ -104,7 +174,14 @@ async function webStarter(api, home) {
   if (!claim(markerFile, doneFile)) return false
   await closeStockWelcome(api)
   await showFile(api, index)
-  openFramedPage(api, "preview", COLUMN_TWO)
+  openFramedPage(api, "preview", COLUMN_TWO, {
+    onWidth: (panel, width) => {
+      if (width >= PREVIEW_MIN_WIDTH) return
+      oneColumn(api, panel, index).catch((err) => {
+        console.error(`oyren-welcome: the narrow window keeps its two columns: ${err && err.message}`)
+      })
+    },
+  })
   return true
 }
 

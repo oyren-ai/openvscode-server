@@ -60,7 +60,8 @@ function renderFramedPage({ title, address, page, allow, frameClass, render }) {
 <header><button type="button" id="reload" title="Reload" aria-label="Reload">${RELOAD_ICON}</button><div class="address">${GLOBE_ICON}<span>${esc(address)}</span></div></header>
 <iframe sandbox="allow-scripts"${allow ? ` allow="${allow}"` : ""}${frameClass ? ` class="${frameClass}"` : ""} title="${esc(address)}" srcdoc="${esc(page)}"></iframe>
 <script>const vscode = acquireVsCodeApi()
-document.getElementById("reload").addEventListener("click", () => vscode.postMessage({ type: "reload" }))</script>
+document.getElementById("reload").addEventListener("click", () => vscode.postMessage({ type: "reload" }))
+vscode.postMessage({ type: "width", value: document.documentElement.clientWidth })</script>
 </body></html>`
 }
 
@@ -264,8 +265,13 @@ function tooLarge(folder) {
 
 const startHerePage = () => fs.readFileSync(path.join(__dirname, "media", "start-here.html"), "utf8")
 
-/** Gives a panel, new or restored, its page, and reads the files again when the page asks for a reload. */
-function adopt(api, panel, kind) {
+/**
+ * Gives a panel, new or restored, its page, and reads the files again when the page asks for a reload.
+ * `onWidth(width)`, when given, gets the width in pixels the tab first reports, once: a reload renders the
+ * page again and its script reports again, and a tab that came back after a window reload is where
+ * somebody left it. A report that is not a positive number is nobody's news, and still the one report.
+ */
+function adopt(api, panel, kind, onWidth) {
   let renders = 0
   const render = () => {
     const page = kind === "preview" ? previewPage(api.folder()) : startHerePage()
@@ -275,6 +281,17 @@ function adopt(api, panel, kind) {
   panel.iconPath = { light: api.mediaUri("globe-light.svg"), dark: api.mediaUri("globe-dark.svg") }
   panel.webview.options = options()
   panel.webview.onDidReceiveMessage((message) => {
+    if (message?.type === "width") {
+      const tell = onWidth
+      onWidth = undefined
+      if (!tell || typeof message.value !== "number" || !Number.isFinite(message.value) || message.value <= 0) return
+      try {
+        tell(message.value)
+      } catch (err) {
+        console.error(`oyren-welcome: the tab's width was not used: ${err && err.message}`)
+      }
+      return
+    }
     if (message?.type !== "reload") return
     try {
       render()
@@ -285,12 +302,15 @@ function adopt(api, panel, kind) {
   render()
 }
 
-/** Shows the page `kind` ("preview" or "startHere") in a new tab in `column`, leaving the focus alone. */
-function openFramedPage(api, kind, column) {
+/**
+ * Shows the page `kind` ("preview" or "startHere") in a new tab in `column`, leaving the focus alone.
+ * `onWidth(panel, width)` gets the width the new tab first reports (see adopt).
+ */
+function openFramedPage(api, kind, column, { onWidth } = {}) {
   const { viewType, title } = PAGES[kind]
   const panel = api.createPanel(viewType, title, { viewColumn: column, preserveFocus: true }, options())
   try {
-    adopt(api, panel, kind)
+    adopt(api, panel, kind, onWidth && ((width) => onWidth(panel, width)))
   } catch (err) {
     panel.dispose()
     throw err
@@ -317,4 +337,7 @@ function restoreFramedPages(api) {
   })
 }
 
-module.exports = { renderFramedPage, inlineLocal, openFramedPage, restoreFramedPages, MAX_PAGE_BYTES, MAX_FILE_BYTES, MAX_CARRIED_BYTES, MAX_TAG_CHARS }
+/** The Preview's view type, as the editor's tabs name it at the end of theirs. */
+const PREVIEW_VIEW_TYPE = PAGES.preview.viewType
+
+module.exports = { renderFramedPage, inlineLocal, openFramedPage, restoreFramedPages, PREVIEW_VIEW_TYPE, MAX_PAGE_BYTES, MAX_FILE_BYTES, MAX_CARRIED_BYTES, MAX_TAG_CHARS }

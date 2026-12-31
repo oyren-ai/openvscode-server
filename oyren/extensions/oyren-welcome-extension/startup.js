@@ -87,6 +87,8 @@ function apiFrom(vscode, context) {
   return {
     executeCommand: (command, ...args) => vscode.commands.executeCommand(command, ...args),
     hasExtension: (id) => Boolean(vscode.extensions.getExtension(id)),
+    /** Whether the editor limits the number of open tabs: with a limit, a tab that is opened can close another. */
+    tabLimit: () => vscode.workspace.getConfiguration("workbench.editor.limit").get("enabled") === true,
     agentChatEnabled: () => vscode.workspace.getConfiguration(AGENT_CHAT_SECTION).get(AGENT_CHAT_KEY, false) === true,
     showOnStartup: () => vscode.workspace.getConfiguration("oyren.welcome").get("showOnStartup", true) !== false,
     tabGroups: vscode.window.tabGroups,
