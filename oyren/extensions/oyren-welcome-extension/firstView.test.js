@@ -84,6 +84,48 @@ test("a fresh marker: claimed first, then index.html in column one and the Previ
   assert.match(editor.panels[0].webview.html, /Build something great\./)
 })
 
+test("in a narrow window the Preview moves into the code's column, in front of index.html, and leaves the keyboard alone", async (t) => {
+  const { editor, start } = starter(t, { tabs: [STOCK] })
+  await start()
+  const before = editor.calls.length
+  // What the Preview's own tab reports once it is there: 220 px is what a tile beside the chat leaves each of two columns.
+  editor.panels[0].receive({ type: "width", value: 220 })
+  assert.deepEqual(editor.calls.slice(before), [["reveal", "Preview", 1, true]])
+  const groups = editor.api.tabGroups.all
+  assert.deepEqual(groups.map((group) => [group.viewColumn, group.tabs.map((tab) => tab.label)]), [[1, ["index.html", "Preview"]]])
+})
+
+test("with room for two columns they stay, at exactly the least width too", async (t) => {
+  for (const width of [320, 412, 832]) {
+    const { editor, start } = starter(t, { tabs: [STOCK] })
+    await start()
+    const before = editor.calls.length
+    editor.panels[0].receive({ type: "width", value: width })
+    assert.deepEqual(editor.calls.slice(before), [], String(width))
+    assert.deepEqual(editor.api.tabGroups.all.map((group) => group.viewColumn), [1, 2], String(width))
+  }
+})
+
+test("the window's width is asked once: a later report, as after a reload in a tab made narrow by hand, moves nothing", async (t) => {
+  const { editor, start } = starter(t, { tabs: [STOCK] })
+  await start()
+  editor.panels[0].receive({ type: "width", value: 640 })
+  const before = editor.calls.length
+  editor.panels[0].receive({ type: "reload" })
+  editor.panels[0].receive({ type: "width", value: 200 })
+  assert.deepEqual(editor.calls.slice(before), [])
+})
+
+test("a Preview that was closed before it reported is not moved, and nothing is thrown", async (t) => {
+  const logged = []
+  t.mock.method(console, "error", (line) => void logged.push(line))
+  const { editor, start } = starter(t, { tabs: [STOCK] })
+  await start()
+  editor.panels[0].dispose()
+  assert.doesNotThrow(() => editor.panels[0].receive({ type: "width", value: 220 }))
+  assert.equal(logged.length, 1)
+})
+
 test("with no marker the start is today's, and nothing is written", async (t) => {
   const { home, editor, start } = starter(t, { text: null })
   await start()

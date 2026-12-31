@@ -61,7 +61,7 @@ test("whatever the page holds stays inside the frame's own document", () => {
   assert.equal(framed(html), page)
 })
 
-test("each tab has its name, its address, a globe icon and a reload button that asks for a reload", () => {
+test("each tab has its name, its address, a globe icon and a reload button that asks for a reload, and says how wide it is", () => {
   for (const [kind, title, address] of [["preview", "Preview", "index.html"], ["startHere", "Start here", "start page"]]) {
     const { editor, panel } = opened(kind)
     assert.deepEqual(editor.calls, [["panel", title, 2, true]])
@@ -74,11 +74,13 @@ test("each tab has its name, its address, a globe icon and a reload button that 
     const script = panel.webview.html.match(/<script>([^]*?)<\/script>/)[1]
     const button = { addEventListener: (event, listener) => event === "click" && clicks.push(listener) }
     new Function("document", "acquireVsCodeApi", script)(
-      { getElementById: (id) => (id === "reload" ? button : null) },
+      { getElementById: (id) => (id === "reload" ? button : null), documentElement: { clientWidth: 412 } },
       () => ({ postMessage: (message) => posted.push(message) }),
     )
+    // The width first, as soon as the tab is there; the reload only on a click.
+    assert.deepEqual(posted, [{ type: "width", value: 412 }])
     clicks.forEach((click) => click())
-    assert.deepEqual(posted, [{ type: "reload" }])
+    assert.deepEqual(posted, [{ type: "width", value: 412 }, { type: "reload" }])
   }
 })
 
@@ -413,4 +415,49 @@ test("a tag with no end in reach is text, and the tags after it are still found"
   const [first, second] = inlineLocal(`<link rel="stylesheet" href="style.css"\n${ok}`, folder).split("\n")
   assert.equal(first, carried.slice(0, -1))
   assert.equal(second, ok)
+})
+
+// The tab's width, for the opener that asks (the starter's Preview does, to leave a narrow window one column).
+test("the first width a new tab reports goes to its opener, with the panel; later ones do not", () => {
+  const editor = fakeEditor()
+  const asked = []
+  openFramedPage(editor.api, "preview", 2, { onWidth: (panel, width) => asked.push([panel, width]) })
+  const [panel] = editor.panels
+  panel.receive({ type: "width", value: 220 })
+  // A reload renders the page again, and its script reports again: nobody is asked twice.
+  panel.receive({ type: "reload" })
+  panel.receive({ type: "width", value: 900 })
+  assert.deepEqual(asked, [[panel, 220]])
+})
+
+test("a width that is not a positive number is not passed on, and uses up the one report", () => {
+  for (const value of [0, -5, NaN, Infinity, "220", null, undefined]) {
+    const editor = fakeEditor()
+    const asked = []
+    openFramedPage(editor.api, "preview", 2, { onWidth: (panel, width) => asked.push(width) })
+    editor.panels[0].receive({ type: "width", value })
+    editor.panels[0].receive({ type: "width", value: 220 })
+    assert.deepEqual(asked, [], String(value))
+  }
+})
+
+test("a tab nobody asks about, and one that came back after a window reload, report to nobody", async () => {
+  const { panel } = opened("preview")
+  assert.doesNotThrow(() => panel.receive({ type: "width", value: 220 }))
+  const editor = fakeEditor()
+  restoreFramedPages(editor.api)
+  const restored = fakePanel("oyren.firstView.preview")
+  await editor.serializers.get("oyren.firstView.preview").deserializeWebviewPanel(restored)
+  assert.doesNotThrow(() => restored.receive({ type: "width", value: 220 }))
+  assert.deepEqual(editor.calls, [])
+})
+
+test("an opener that throws on the width is logged, not thrown", (t) => {
+  const logged = []
+  t.mock.method(console, "error", (line) => void logged.push(line))
+  const editor = fakeEditor()
+  openFramedPage(editor.api, "preview", 2, { onWidth: () => { throw new Error("boom") } })
+  assert.doesNotThrow(() => editor.panels[0].receive({ type: "width", value: 220 }))
+  assert.equal(logged.length, 1)
+  assert.match(logged[0], /^oyren-welcome: .*boom/)
 })
