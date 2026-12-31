@@ -290,6 +290,8 @@ test("without any one of its conditions the Lean start is today's, with no page 
     ["no Lean extension", { extensions: [] }],
     ["another file open", { tabs: [userTab()] }],
     ["a diff open", { tabs: [{ label: "diff", input: { original: fileUri("/a"), modified: fileUri("/b") } }] }],
+    ["a merge open", { tabs: [{ label: "merge", input: { base: fileUri("/a"), input1: fileUri("/b"), input2: fileUri("/c"), result: fileUri("/d") } }] }],
+    ["a list of diffs open", { tabs: [{ label: "changes", input: { textDiffs: [{ original: fileUri("/a"), modified: fileUri("/b") }] } }] }],
     ["Basic.lean is a link", {}, ({ home, basic }) => linked(home, basic)],
     ["LeanProject is a link", {}, ({ home, basic }) => linked(home, path.dirname(basic))],
     ["lean is a link", {}, ({ home, root }) => linked(home, root)],
@@ -347,6 +349,30 @@ test("the workspace is the Lean starter extension's: OYREN_WORKSPACE_DIR when it
   options.env.OYREN_WORKSPACE_DIR = path.join(home, "elsewhere")
   await start()
   assert.equal(editor.panels.length, 1)
+})
+
+test("a diff of Basic.lean against another file is another file, on either side; against itself it is not", async (t) => {
+  const diff = (run, original, modified) => run.editor.addTab(1, { label: "diff", input: { original: fileUri(original), modified: fileUri(modified) } })
+  const left = lean(t)
+  diff(left, "/elsewhere/Old.lean", left.basic)
+  await left.start()
+  assert.equal(left.editor.panels.length, 0, "another file on the original side")
+  assert.ok(!fs.existsSync(left.done))
+
+  const right = lean(t)
+  diff(right, right.basic, "/elsewhere/New.lean")
+  await right.start()
+  assert.equal(right.editor.panels.length, 0, "another file on the modified side")
+
+  const merge = lean(t)
+  merge.editor.addTab(1, { label: "merge", input: { base: fileUri(merge.basic), input1: fileUri(merge.basic), input2: fileUri("/elsewhere/Theirs.lean"), result: fileUri(merge.basic) } })
+  await merge.start()
+  assert.equal(merge.editor.panels.length, 0, "another file in a merge")
+
+  const own = lean(t)
+  diff(own, own.basic, own.basic)
+  await own.start()
+  assert.equal(own.editor.panels.length, 1, "Basic.lean against itself")
 })
 
 test("a Basic.lean tab the Lean starter extension already opened is not another file", async (t) => {

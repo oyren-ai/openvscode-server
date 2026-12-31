@@ -6,7 +6,7 @@ const assert = require("node:assert/strict")
 const fs = require("fs")
 const os = require("os")
 const path = require("path")
-const { renderFramedPage, inlineLocal, openFramedPage, restoreFramedPages, MAX_PAGE_BYTES, MAX_FILE_BYTES, MAX_CARRIED_BYTES } = require("./framedPage")
+const { renderFramedPage, inlineLocal, openFramedPage, restoreFramedPages, MAX_PAGE_BYTES, MAX_FILE_BYTES, MAX_CARRIED_BYTES, MAX_TAG_CHARS } = require("./framedPage")
 const { fakeEditor, fakePanel } = require("./fakeEditor")
 
 const ENTITIES = { amp: "&", lt: "<", gt: ">", quot: '"', "#39": "'" }
@@ -280,6 +280,31 @@ test("a file over its bound is not carried, and all carried files together stay 
   assert.equal(MAX_FILE_BYTES + 3 * (MAX_FILE_BYTES - 1), MAX_CARRIED_BYTES - 3)
 })
 
+test("a file over its bound is not read at all, and neither is an index.html over its own", (t) => {
+  const folder = folderWith(t, { "big.js": "x".repeat(MAX_FILE_BYTES + 1), "ok.js": "run()" })
+  const large = folderWith(t, { "index.html": "a".repeat(MAX_PAGE_BYTES + 1) })
+  const reads = []
+  const read = fs.readFileSync
+  fs.readFileSync = (file, ...rest) => {
+    reads.push(String(file))
+    return read(file, ...rest)
+  }
+  t.after(() => { fs.readFileSync = read })
+  inlineLocal('<script src="big.js"></script><script src="ok.js"></script>', folder)
+  opened("preview", large)
+  assert.deepEqual(reads.filter((file) => file.startsWith(folder) || file.startsWith(large)), [path.join(folder, "ok.js")])
+})
+
+test("an empty comment is a whole comment", (t) => {
+  const folder = folderWith(t, { "style.css": "body{}" })
+  const sheet = `<link rel="stylesheet" href="${data("text/css", "body{}")}">`
+  const link = '<link rel="stylesheet" href="style.css">'
+  for (const comment of ["<!-->", "<!--->", "<!---->", "<!-- a -->"]) {
+    assert.equal(inlineLocal(`${comment}${link}`, folder), `${comment}${sheet}`, comment)
+  }
+  assert.equal(inlineLocal(`<!-- never closed ${link}`, folder), `<!-- never closed ${link}`)
+})
+
 test("an index.html over 1 MB is not rendered; one of exactly 1 MB is", (t) => {
   const page = (bytes) => `<p>${"a".repeat(bytes - 7)}</p>`
   const over = opened("preview", folderWith(t, { "index.html": page(MAX_PAGE_BYTES + 1) }))
@@ -290,19 +315,67 @@ test("an index.html over 1 MB is not rendered; one of exactly 1 MB is", (t) => {
   assert.equal(framed(at.panel.webview.html), page(MAX_PAGE_BYTES))
 })
 
-test("a megabyte of broken markup is gone through once, whatever it holds", { timeout: 60_000 }, (t) => {
+test("the scan's work grows with the page, not with its square, whatever the page holds", { timeout: 120_000 }, (t) => {
   const folder = folderWith(t, { "style.css": "body{}" })
-  const pieces = ["<link ", '<link "', "<script ", "<script>", "<!--", "<style>", "<", '<link rel="stylesheet" href="style.css" ', "</script", "<LINK\n"]
   const megabyte = 1024 * 1024 // its own number: the page's bound may move, this proof must not shrink with it
   assert.ok(megabyte <= MAX_PAGE_BYTES)
-  for (const piece of pieces) {
-    const html = piece.repeat(Math.floor(megabyte / piece.length))
+  // The work is counted, not timed: a clock would make this depend on the machine and on what else it does.
+  const scan = (html) => {
+    const work = { steps: 0 }
     const before = process.hrtime.bigint()
-    const shown = inlineLocal(html, folder)
-    const ms = Number(process.hrtime.bigint() - before) / 1e6
-    assert.equal(shown, html, JSON.stringify(piece))
-    assert.ok(ms < 3000, `${JSON.stringify(piece)} took ${Math.round(ms)} ms`)
+    const shown = inlineLocal(html, folder, work)
+    return { shown, steps: work.steps, ms: Number(process.hrtime.bigint() - before) / 1e6 }
   }
+  const pieces = ["<link ", '<link "', "<script ", "<script>", "<!--", "<style>", "<", "<a ", "<a>", '<a">"', '<a title=">" ', '<link rel="stylesheet" href="style.css" ', "</script", "<LINK\n", "<p title='<script>'>"]
+  for (const piece of pieces) {
+    const quarter = scan(piece.repeat(Math.floor(megabyte / 4 / piece.length)))
+    const whole = scan(piece.repeat(Math.floor(megabyte / piece.length)))
+    assert.equal(whole.shown, piece.repeat(Math.floor(megabyte / piece.length)), JSON.stringify(piece))
+    // Four times the page is four times the work, give or take the page's end: a tag that opens within the
+    // last look ahead of a page has less of the page left to look at, and four quarters have four such ends.
+    const ends = 2 * MAX_TAG_CHARS * MAX_TAG_CHARS
+    assert.ok(whole.steps <= 4 * quarter.steps + ends, `${JSON.stringify(piece)}: ${quarter.steps} steps for a quarter, ${whole.steps} for the whole`)
+    // At most one stop for each character and one look ahead for each stop.
+    assert.ok(whole.steps <= megabyte * (MAX_TAG_CHARS + 1), JSON.stringify(piece))
+    // Only a guard against a machine that stands still; the first version's patterns did not finish a megabyte.
+    assert.ok(whole.ms < 30_000, `${JSON.stringify(piece)} took ${Math.round(whole.ms)} ms`)
+  }
+})
+
+test("a script's and a style's text end only at their own closing tag", (t) => {
+  const folder = folderWith(t, { "app.js": "run()", "style.css": "body{}" })
+  const script = `<script src="${data("text/javascript", "run()")}"></script>`
+  const sheet = `<link rel="stylesheet" href="${data("text/css", "body{}")}">`
+  // </script-loader> does not close a script, so the <style> in the string is text, and the script after it is found.
+  const inString = "<script>const s = '</script-loader><style>'</script>"
+  assert.equal(inlineLocal(`${inString}<script src="app.js"></script>`, folder), `${inString}${script}`)
+  const inStyle = "<style>a::after { content: '</style-sheet><script>' }</style>"
+  assert.equal(inlineLocal(`${inStyle}<link rel="stylesheet" href="style.css">`, folder), `${inStyle}${sheet}`)
+  // A closing tag may carry spaces and a slash, in any case of letters.
+  assert.equal(inlineLocal(`<script>a</SCRIPT ><script src="app.js"></script>`, folder), `<script>a</SCRIPT >${script}`)
+  // The style's own opening tag is not where its closing tag is looked for.
+  assert.equal(inlineLocal(`<style title="</style >">p{}</style><link rel="stylesheet" href="style.css">`, folder), `<style title="</style >">p{}</style>${sheet}`)
+})
+
+test("what stands in another tag's attribute, or in an element that holds only text, is not a tag", (t) => {
+  const folder = folderWith(t, { "app.js": "run()", "style.css": "body{}" })
+  const sheet = `<link rel="stylesheet" href="${data("text/css", "body{}")}">`
+  const link = '<link rel="stylesheet" href="style.css">'
+  for (const before of [
+    '<p title="<script>">Hi</p>',
+    "<input placeholder='<style>'>",
+    '<a href="x" data-note="<!-- not a comment">a</a>',
+    "<title>How to write <script> tags</title>",
+    "<textarea><style>p{}</textarea>",
+    "<TEXTAREA><script></TEXTAREA>",
+    "<noscript><script src=\"app.js\"></noscript>",
+    "1 < 2 and <3 and </p>",
+  ]) {
+    assert.equal(inlineLocal(`${before}${link}`, folder), `${before}${sheet}`, before)
+  }
+  // Inside a text element nothing is carried either.
+  const inside = '<textarea><link rel="stylesheet" href="style.css"></textarea>'
+  assert.equal(inlineLocal(inside, folder), inside)
 })
 
 test("a tag with no end in reach is text, and the tags after it are still found", (t) => {

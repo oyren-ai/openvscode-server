@@ -133,12 +133,18 @@ function healthCheckFile(folder, env, home, doneFile) {
   }
 }
 
-/** A tab on a file other than `proof`: somebody chose to look at something else. */
+/** Every file a tab shows: its own, both sides of a diff, each part of a merge, each diff of a list of them. */
+function tabFiles(input) {
+  if (!input) return []
+  const diffs = Array.isArray(input.textDiffs) ? input.textDiffs.flatMap((diff) => [diff?.original, diff?.modified]) : []
+  return [input.uri, input.inputBoxUri, input.original, input.modified, input.base, input.input1, input.input2, input.result, ...diffs]
+    .filter((uri) => typeof uri?.fsPath === "string")
+    .map((uri) => uri.fsPath)
+}
+
+/** A tab that shows a file other than `proof`, alone or beside it: somebody chose to look at something else. */
 function otherFileTab(api, proof) {
-  return allTabs(api).some(({ input }) => {
-    const uri = input?.uri ?? input?.modified
-    return Boolean(uri) && uri.fsPath !== proof
-  })
+  return allTabs(api).some(({ input }) => tabFiles(input).some((file) => file !== proof))
 }
 
 function infoviewColumn(api) {

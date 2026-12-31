@@ -125,43 +125,54 @@ function inlineTag(tag, name, folder, budget) {
   return `${tag.slice(0, reference.from)}${key}="${address}"${tag.slice(reference.from + reference.length)}`
 }
 
+// Elements whose content is text to a browser: nothing in it is a tag before the element's own closing tag.
+const TEXT_ELEMENTS = Object.freeze(["script", "style", "title", "textarea", "xmp", "iframe", "noembed", "noframes", "noscript"])
+
 /**
  * `html` with its local stylesheets and scripts carried inside it. Only the address in the tag changes,
  * so defer, module and media keep their meaning. Anything remote, missing or outside the folder stays as
  * written, and the policy keeps it from loading.
+ *
+ * The page is gone through once, as a browser reads it: a comment and the content of a text element are
+ * stepped over, and so is every opening tag with its attributes, whose values may hold "<" and ">". It is
+ * not a full parser: a tag with no end within the look ahead is taken for text.
+ *
+ * `work.steps` counts what the pass does beyond copying: one for each "<" it stops at and one for each
+ * character it looks ahead at. The tests hold it to a multiple of the page's length.
  */
-function inlineLocal(html, folder) {
+function inlineLocal(html, folder, work = { steps: 0 }) {
   const budget = { left: MAX_CARRIED_BYTES }
+  const nextEnd = endFinder(html, work)
   let out = ""
   let at = 0
-  // One pass, each character looked at a bounded number of times, whatever the page holds.
   for (;;) {
     const open = html.indexOf("<", at)
     if (open === -1) break
+    work.steps += 1
     if (html.startsWith("<!--", open)) {
-      const end = html.indexOf("-->", open + 4)
-      if (end === -1) break // the rest is one comment
-      at = copyTo(end + 3)
-    } else if (isTag(html, open, "style")) {
-      const end = indexOfClosing(html, "style", open)
-      if (end === -1) break // the rest is this style's text
+      // "<!-->" and "<!--->" are whole, empty comments; any other runs to its "-->".
+      const empty = html.startsWith("<!-->", open) ? 5 : html.startsWith("<!--->", open) ? 6 : 0
+      const end = empty ? open + empty : html.indexOf("-->", open + 4) + 3
+      if (end === 2) break // no "-->": the rest is one comment
       at = copyTo(end)
-    } else if (isTag(html, open, "script") || isTag(html, open, "link")) {
-      const name = isTag(html, open, "link") ? "link" : "script"
-      const end = tagEnd(html, open)
-      if (end === -1) {
-        at = copyTo(open + 1) // no end in reach: only text
-        continue
-      }
+      continue
+    }
+    const name = tagName(html, open)
+    const end = name ? nextEnd(open) : -1
+    if (end === -1) {
+      at = copyTo(open + 1) // a closing tag, a "<" in text, or an opening tag with no end in reach
+      continue
+    }
+    if (name === "link" || name === "script") {
       out += html.slice(at, open) + inlineTag(html.slice(open, end), name, folder, budget)
       at = end
-      if (name === "script") {
-        const close = indexOfClosing(html, "script", at)
-        if (close === -1) break // the rest is this script's text
-        at = copyTo(close)
-      }
     } else {
-      at = copyTo(open + 1)
+      at = copyTo(end)
+    }
+    if (TEXT_ELEMENTS.includes(name)) {
+      const close = indexOfClosing(html, name, at)
+      if (close === -1) break // the rest is this element's text
+      at = copyTo(close)
     }
   }
   return out + html.slice(at)
@@ -172,29 +183,39 @@ function inlineLocal(html, folder) {
   }
 }
 
-/** `<name` at `open`, the name ending there: <script-loader> is another element. */
-function isTag(html, open, name) {
-  if (html.substr(open + 1, name.length).toLowerCase() !== name) return false
-  return /[\s/>]/.test(html.charAt(open + 1 + name.length))
+/** The lower-case name of the opening tag at `open`, or "" when no opening tag starts there. */
+function tagName(html, open) {
+  const found = /^[a-z][^\s/>]*/i.exec(html.substr(open + 1, 24))
+  return found ? found[0].toLowerCase() : ""
 }
 
-/** Just past the ">" that ends the tag opening at `open` (a quoted value may hold ">"), or -1 when none is in reach. */
-function tagEnd(html, open) {
-  const limit = Math.min(html.length, open + MAX_TAG_CHARS)
-  let quote = ""
-  for (let i = open; i < limit; i += 1) {
-    const char = html[i]
-    if (quote) {
-      if (char === quote) quote = ""
-    } else if (char === '"' || char === "'") quote = char
-    else if (char === ">") return i + 1
+/**
+ * For a tag opening at `open`: just past the ">" that ends it (a quoted value may hold ">"), or -1 when
+ * none is in reach. Where the page has no ">" at all in reach the answer costs nothing, so a page of
+ * opening tags that never end is still gone through in one pass.
+ */
+function endFinder(html, work) {
+  let anyEnd = -2 // where the next ">" of any kind is, from the last place asked
+  return (open) => {
+    if (anyEnd !== -1 && anyEnd < open) anyEnd = html.indexOf(">", open)
+    const limit = Math.min(html.length, open + MAX_TAG_CHARS)
+    if (anyEnd === -1 || anyEnd >= limit) return -1
+    let quote = ""
+    for (let i = open; i < limit; i += 1) {
+      work.steps += 1
+      const char = html[i]
+      if (quote) {
+        if (char === quote) quote = ""
+      } else if (char === '"' || char === "'") quote = char
+      else if (char === ">") return i + 1
+    }
+    return -1
   }
-  return -1
 }
 
-/** Where the next `</name` starts at or after `from`, in any case of letters; -1 when there is none. */
+/** Where the element's closing tag starts at or after `from`, in any case of letters; -1 when there is none. */
 function indexOfClosing(html, name, from) {
-  const closing = new RegExp(`</${name}`, "gi")
+  const closing = new RegExp(`</${name}(?=[\\s/>])`, "gi") // </script-loader> does not close a script
   closing.lastIndex = from
   const found = closing.exec(html)
   return found ? found.index : -1
@@ -275,4 +296,4 @@ function restoreFramedPages(api) {
   })
 }
 
-module.exports = { renderFramedPage, inlineLocal, openFramedPage, restoreFramedPages, MAX_PAGE_BYTES, MAX_FILE_BYTES, MAX_CARRIED_BYTES }
+module.exports = { renderFramedPage, inlineLocal, openFramedPage, restoreFramedPages, MAX_PAGE_BYTES, MAX_FILE_BYTES, MAX_CARRIED_BYTES, MAX_TAG_CHARS }
