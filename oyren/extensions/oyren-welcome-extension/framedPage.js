@@ -127,18 +127,25 @@ function inlineTag(tag, name, folder, budget) {
 
 // Elements whose content is text to a browser: nothing in it is a tag before the element's own closing tag.
 const TEXT_ELEMENTS = Object.freeze(["script", "style", "title", "textarea", "xmp", "iframe", "noembed", "noframes", "noscript"])
+// What ends a tag's name in HTML: one of its five white space characters, a slash, or the tag's end. Not \s,
+// which also takes characters, a no-break space among them, that HTML reads as part of the name.
+const NAME_END = String.raw`\t\n\f\r />`
+const TAG_NAME = new RegExp(`^[a-z][^${NAME_END}]*`, "i")
 
 /**
  * `html` with its local stylesheets and scripts carried inside it. Only the address in the tag changes,
  * so defer, module and media keep their meaning. Anything remote, missing or outside the folder stays as
  * written, and the policy keeps it from loading.
  *
- * The page is gone through once, as a browser reads it: a comment and the content of a text element are
- * stepped over, and so is every opening tag with its attributes, whose values may hold "<" and ">". It is
- * not a full parser: a tag with no end within the look ahead is taken for text.
+ * The page is gone through once, as a browser reads a well-formed page: a comment and the content of a
+ * text element are stepped over, and so is every opening and closing tag with its attributes, whose
+ * values may hold "<" and ">". It is not an HTML parser: a tag with no end within the look ahead is taken
+ * for text, and what only the specification's finer rules decide may be read otherwise than a browser
+ * reads it. The cost of that is a stylesheet or script the Preview does not carry.
  *
- * `work.steps` counts what the pass does beyond copying: one for each "<" it stops at and one for each
- * character it looks ahead at. The tests hold it to a multiple of the page's length.
+ * `work.steps` counts everything the pass looks at: each character it passes in search of the next "<",
+ * ">", "-->" or closing tag, one for each "<" it stops at, and each character of a tag it looks ahead at.
+ * The tests hold that count to a multiple of the page's length.
  */
 function inlineLocal(html, folder, work = { steps: 0 }) {
   const budget = { left: MAX_CARRIED_BYTES }
@@ -146,21 +153,26 @@ function inlineLocal(html, folder, work = { steps: 0 }) {
   let out = ""
   let at = 0
   for (;;) {
-    const open = html.indexOf("<", at)
+    const open = seek(html, "<", at, work)
     if (open === -1) break
     work.steps += 1
     if (html.startsWith("<!--", open)) {
       // "<!-->" and "<!--->" are whole, empty comments; any other runs to its "-->".
       const empty = html.startsWith("<!-->", open) ? 5 : html.startsWith("<!--->", open) ? 6 : 0
-      const end = empty ? open + empty : html.indexOf("-->", open + 4) + 3
-      if (end === 2) break // no "-->": the rest is one comment
-      at = copyTo(end)
+      const close = empty ? -1 : seek(html, "-->", open + 4, work)
+      if (!empty && close === -1) break // the rest is one comment
+      at = copyTo(empty ? open + empty : close + 3)
       continue
     }
-    const name = tagName(html, open)
+    const closing = html[open + 1] === "/"
+    const name = tagName(html, closing ? open + 1 : open)
     const end = name ? nextEnd(open) : -1
     if (end === -1) {
-      at = copyTo(open + 1) // a closing tag, a "<" in text, or an opening tag with no end in reach
+      at = copyTo(open + 1) // a "<" in text, or a tag with no end in reach
+      continue
+    }
+    if (closing) {
+      at = copyTo(end) // a closing tag is stepped over whole, like an opening one
       continue
     }
     if (name === "link" || name === "script") {
@@ -170,7 +182,7 @@ function inlineLocal(html, folder, work = { steps: 0 }) {
       at = copyTo(end)
     }
     if (TEXT_ELEMENTS.includes(name)) {
-      const close = indexOfClosing(html, name, at)
+      const close = indexOfClosing(html, name, at, work)
       if (close === -1) break // the rest is this element's text
       at = copyTo(close)
     }
@@ -183,21 +195,29 @@ function inlineLocal(html, folder, work = { steps: 0 }) {
   }
 }
 
-/** The lower-case name of the opening tag at `open`, or "" when no opening tag starts there. */
-function tagName(html, open) {
-  const found = /^[a-z][^\s/>]*/i.exec(html.substr(open + 1, 24))
+/** `html.indexOf(text, from)`, the characters it passed counted. */
+function seek(html, text, from, work) {
+  const found = html.indexOf(text, from)
+  work.steps += (found === -1 ? html.length : found) - from
+  return found
+}
+
+/** The lower-case name of the tag whose name starts after `before`, or "" when no name starts there. */
+function tagName(html, before) {
+  const found = TAG_NAME.exec(html.substr(before + 1, 24))
   return found ? found[0].toLowerCase() : ""
 }
 
 /**
  * For a tag opening at `open`: just past the ">" that ends it (a quoted value may hold ">"), or -1 when
- * none is in reach. Where the page has no ">" at all in reach the answer costs nothing, so a page of
- * opening tags that never end is still gone through in one pass.
+ * none is in reach. Where the page has no ">" at all in reach the answer costs nothing more, so a page of
+ * tags that never end is still gone through in one pass: the place of the next ">" is looked up only
+ * once the pass has moved beyond the last one found.
  */
 function endFinder(html, work) {
   let anyEnd = -2 // where the next ">" of any kind is, from the last place asked
   return (open) => {
-    if (anyEnd !== -1 && anyEnd < open) anyEnd = html.indexOf(">", open)
+    if (anyEnd !== -1 && anyEnd < open) anyEnd = seek(html, ">", open, work)
     const limit = Math.min(html.length, open + MAX_TAG_CHARS)
     if (anyEnd === -1 || anyEnd >= limit) return -1
     let quote = ""
@@ -214,10 +234,11 @@ function endFinder(html, work) {
 }
 
 /** Where the element's closing tag starts at or after `from`, in any case of letters; -1 when there is none. */
-function indexOfClosing(html, name, from) {
-  const closing = new RegExp(`</${name}(?=[\\s/>])`, "gi") // </script-loader> does not close a script
+function indexOfClosing(html, name, from, work) {
+  const closing = new RegExp(`</${name}(?=[${NAME_END}])`, "gi") // </script-loader> does not close a script
   closing.lastIndex = from
   const found = closing.exec(html)
+  work.steps += (found ? found.index : html.length) - from
   return found ? found.index : -1
 }
 

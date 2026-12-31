@@ -142,9 +142,12 @@ function tabFiles(input) {
     .map((uri) => uri.fsPath)
 }
 
-/** A tab that shows a file other than `proof`, alone or beside it: somebody chose to look at something else. */
+/**
+ * A tab that shows a file other than `proof`, alone or beside it: somebody chose to look at something else.
+ * A list of diffs always counts: the editor does not name the files of its added and deleted entries.
+ */
 function otherFileTab(api, proof) {
-  return allTabs(api).some(({ input }) => tabFiles(input).some((file) => file !== proof))
+  return allTabs(api).some(({ input }) => Array.isArray(input?.textDiffs) || tabFiles(input).some((file) => file !== proof))
 }
 
 function infoviewColumn(api) {

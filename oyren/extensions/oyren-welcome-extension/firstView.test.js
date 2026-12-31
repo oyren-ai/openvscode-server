@@ -292,6 +292,7 @@ test("without any one of its conditions the Lean start is today's, with no page 
     ["a diff open", { tabs: [{ label: "diff", input: { original: fileUri("/a"), modified: fileUri("/b") } }] }],
     ["a merge open", { tabs: [{ label: "merge", input: { base: fileUri("/a"), input1: fileUri("/b"), input2: fileUri("/c"), result: fileUri("/d") } }] }],
     ["a list of diffs open", { tabs: [{ label: "changes", input: { textDiffs: [{ original: fileUri("/a"), modified: fileUri("/b") }] } }] }],
+    ["a list of diffs whose files the editor does not name", { tabs: [{ label: "changes", input: { textDiffs: [] } }] }],
     ["Basic.lean is a link", {}, ({ home, basic }) => linked(home, basic)],
     ["LeanProject is a link", {}, ({ home, basic }) => linked(home, path.dirname(basic))],
     ["lean is a link", {}, ({ home, root }) => linked(home, root)],
@@ -368,6 +369,17 @@ test("a diff of Basic.lean against another file is another file, on either side;
   merge.editor.addTab(1, { label: "merge", input: { base: fileUri(merge.basic), input1: fileUri(merge.basic), input2: fileUri("/elsewhere/Theirs.lean"), result: fileUri(merge.basic) } })
   await merge.start()
   assert.equal(merge.editor.panels.length, 0, "another file in a merge")
+
+  const second = lean(t)
+  diff(second, second.basic, second.basic)
+  diff(second, second.basic, "/elsewhere/New.lean")
+  await second.start()
+  assert.equal(second.editor.panels.length, 0, "another file in a second diff")
+
+  const listed = lean(t)
+  listed.editor.addTab(1, { label: "changes", input: { textDiffs: [{ original: fileUri(listed.basic), modified: fileUri(listed.basic) }] } })
+  await listed.start()
+  assert.equal(listed.editor.panels.length, 0, "a list of diffs, whatever it names")
 
   const own = lean(t)
   diff(own, own.basic, own.basic)

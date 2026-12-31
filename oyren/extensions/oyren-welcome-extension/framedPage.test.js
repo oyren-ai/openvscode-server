@@ -315,6 +315,20 @@ test("an index.html over 1 MB is not rendered; one of exactly 1 MB is", (t) => {
   assert.equal(framed(at.panel.webview.html), page(MAX_PAGE_BYTES))
 })
 
+test("the scan counts everything it looks at", () => {
+  const steps = (html) => {
+    const work = { steps: 0 }
+    inlineLocal(html, "/nowhere", work)
+    return work.steps
+  }
+  // "a<b>c": 1 character passed to the "<", 1 stop, 2 passed to the next ">", 3 of the tag looked at, 1 passed to the end.
+  assert.equal(steps("a<b>c"), 1 + 1 + 2 + 3 + 1)
+  // "<script>x</script>": 1 stop, 7 passed to ">", 8 of the tag, 1 passed to "</script"; then 1 stop, 8 passed to ">", 9 of the closing tag.
+  assert.equal(steps("<script>x</script>"), 1 + 7 + 8 + 1 + 1 + 8 + 9)
+  // Text alone is passed once.
+  assert.equal(steps("plain text"), 10)
+})
+
 test("the scan's work grows with the page, not with its square, whatever the page holds", { timeout: 120_000 }, (t) => {
   const folder = folderWith(t, { "style.css": "body{}" })
   const megabyte = 1024 * 1024 // its own number: the page's bound may move, this proof must not shrink with it
@@ -322,23 +336,20 @@ test("the scan's work grows with the page, not with its square, whatever the pag
   // The work is counted, not timed: a clock would make this depend on the machine and on what else it does.
   const scan = (html) => {
     const work = { steps: 0 }
-    const before = process.hrtime.bigint()
-    const shown = inlineLocal(html, folder, work)
-    return { shown, steps: work.steps, ms: Number(process.hrtime.bigint() - before) / 1e6 }
+    return { shown: inlineLocal(html, folder, work), steps: work.steps }
   }
-  const pieces = ["<link ", '<link "', "<script ", "<script>", "<!--", "<style>", "<", "<a ", "<a>", '<a">"', '<a title=">" ', '<link rel="stylesheet" href="style.css" ', "</script", "<LINK\n", "<p title='<script>'>"]
+  const pieces = ["<link ", '<link "', "<script ", "<script>", "<!--", "<style>", "<", "<a ", "<a>", "</a>", "</a ", '<a">"', '<a title=">" ', '<link rel="stylesheet" href="style.css" ', "</script", "<LINK\n", "<p title='<script>'>", "x"]
   for (const piece of pieces) {
     const quarter = scan(piece.repeat(Math.floor(megabyte / 4 / piece.length)))
     const whole = scan(piece.repeat(Math.floor(megabyte / piece.length)))
     assert.equal(whole.shown, piece.repeat(Math.floor(megabyte / piece.length)), JSON.stringify(piece))
+    assert.ok(quarter.steps >= megabyte / 4 - piece.length, `${JSON.stringify(piece)}: every character is counted at least once`)
     // Four times the page is four times the work, give or take the page's end: a tag that opens within the
     // last look ahead of a page has less of the page left to look at, and four quarters have four such ends.
     const ends = 2 * MAX_TAG_CHARS * MAX_TAG_CHARS
     assert.ok(whole.steps <= 4 * quarter.steps + ends, `${JSON.stringify(piece)}: ${quarter.steps} steps for a quarter, ${whole.steps} for the whole`)
-    // At most one stop for each character and one look ahead for each stop.
-    assert.ok(whole.steps <= megabyte * (MAX_TAG_CHARS + 1), JSON.stringify(piece))
-    // Only a guard against a machine that stands still; the first version's patterns did not finish a megabyte.
-    assert.ok(whole.ms < 30_000, `${JSON.stringify(piece)} took ${Math.round(whole.ms)} ms`)
+    // At most: each character passed twice (to the next "<" and to the next ">"), and a look ahead for each stop.
+    assert.ok(whole.steps <= megabyte * (MAX_TAG_CHARS + 3), JSON.stringify(piece))
   }
 })
 
@@ -346,15 +357,29 @@ test("a script's and a style's text end only at their own closing tag", (t) => {
   const folder = folderWith(t, { "app.js": "run()", "style.css": "body{}" })
   const script = `<script src="${data("text/javascript", "run()")}"></script>`
   const sheet = `<link rel="stylesheet" href="${data("text/css", "body{}")}">`
+  const next = '<script src="app.js"></script>'
+  const link = '<link rel="stylesheet" href="style.css">'
   // </script-loader> does not close a script, so the <style> in the string is text, and the script after it is found.
   const inString = "<script>const s = '</script-loader><style>'</script>"
-  assert.equal(inlineLocal(`${inString}<script src="app.js"></script>`, folder), `${inString}${script}`)
+  assert.equal(inlineLocal(`${inString}${next}`, folder), `${inString}${script}`)
   const inStyle = "<style>a::after { content: '</style-sheet><script>' }</style>"
-  assert.equal(inlineLocal(`${inStyle}<link rel="stylesheet" href="style.css">`, folder), `${inStyle}${sheet}`)
-  // A closing tag may carry spaces and a slash, in any case of letters.
-  assert.equal(inlineLocal(`<script>a</SCRIPT ><script src="app.js"></script>`, folder), `<script>a</SCRIPT >${script}`)
-  // The style's own opening tag is not where its closing tag is looked for.
-  assert.equal(inlineLocal(`<style title="</style >">p{}</style><link rel="stylesheet" href="style.css">`, folder), `<style title="</style >">p{}</style>${sheet}`)
+  assert.equal(inlineLocal(`${inStyle}${link}`, folder), `${inStyle}${sheet}`)
+  // A no-break space is part of a name to HTML, not its end: "</script\u00a0>" closes nothing.
+  const noBreak = "<script>const s = '</script\u00a0><style>'</script>"
+  assert.equal(inlineLocal(`${noBreak}${next}`, folder), `${noBreak}${script}`)
+  assert.equal(inlineLocal(`<script\u00a0>${link}`, folder), `<script\u00a0>${sheet}`, "<script\\u00a0> is another element")
+  // A closing tag may carry white space and a slash, in any case of letters.
+  for (const close of ["</SCRIPT >", "</script\n>", "</script/>", "</Script\t>"]) {
+    assert.equal(inlineLocal(`<script>a${close}${next}`, folder), `<script>a${close}${script}`, JSON.stringify(close))
+  }
+  // The style's own opening tag is not where its closing tag is looked for: were it, the "<script>" in the
+  // style's text would be taken for a tag, and the link after it lost.
+  const titled = `<style title="</style >">a::after { content: "<script>" }</style>`
+  assert.equal(inlineLocal(`${titled}${link}`, folder), `${titled}${sheet}`)
+  // A closing tag is stepped over whole: what stands in it is not a tag.
+  const closed = `<script>a</script x="<style>">`
+  assert.equal(inlineLocal(`${closed}${link}`, folder), `${closed}${sheet}`)
+  assert.equal(inlineLocal(`<p>a</p title='<script>'>${link}`, folder), `<p>a</p title='<script>'>${sheet}`)
 })
 
 test("what stands in another tag's attribute, or in an element that holds only text, is not a tag", (t) => {
