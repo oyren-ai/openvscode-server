@@ -203,9 +203,11 @@ test("a third column, another file or a diff alone in column one, another tab or
   const lookalike = (input) => async (editor) => void column(editor, 2).tabs.splice(0, 1, { label: "Preview", input })
   const typeEndsTheSame = lookalike({ viewType: "other.oyren.firstView.preview" })
   const typeWithoutItsPrefix = lookalike({ viewType: "oyren.firstView.preview" })
+  const typeWithMoreInFront = lookalike({ viewType: "other-mainThreadWebview-oyren.firstView.preview" })
   const customEditorOfThatType = lookalike({ viewType: "mainThreadWebview-oyren.firstView.preview", uri: fileUri("/elsewhere/page.html") })
   for (const [name, change] of Object.entries({
-    thirdColumn, otherFileInColumnOne, otherTabInColumnTwo, diffAloneInColumnOne, typeEndsTheSame, typeWithoutItsPrefix, customEditorOfThatType,
+    thirdColumn, otherFileInColumnOne, otherTabInColumnTwo, diffAloneInColumnOne,
+    typeEndsTheSame, typeWithoutItsPrefix, typeWithMoreInFront, customEditorOfThatType,
   })) {
     const { editor, start } = starter(t, { tabs: [STOCK] })
     await start()
