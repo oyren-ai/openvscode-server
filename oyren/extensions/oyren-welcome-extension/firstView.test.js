@@ -92,19 +92,24 @@ async function report(panel, width) {
 }
 const LAYOUT = "vscode.getEditorLayout"
 
-test("in a narrow window the Preview is opened anew in the code's column, in front of index.html, without the keyboard", async (t) => {
+test("in a narrow window the Preview is opened anew in the code's column, in front of index.html, without the keyboard; the first one goes when the new one has drawn", async (t) => {
   const { editor, start } = starter(t, { tabs: [STOCK] })
   await start()
   const before = editor.calls.length
   // What the Preview's own tab reports once it is there: 220 px is what a tile beside the chat leaves each of two columns.
   await report(editor.panels[0], 220)
   // A new tab (the editor keeps a tab it opens; one it moves is its column's passing tab, which the next file would replace).
-  // The editor is asked how its columns stand, and only then is the new tab opened.
+  // The editor is asked how its columns stand, and only then is the new tab opened. Both are open for now.
+  assert.deepEqual(editor.calls.slice(before), [[LAYOUT], ["panel", "Preview", 1, true]])
+  assert.deepEqual(layout(editor), [[1, ["index.html", "Preview"]], [2, ["Preview"]]])
+  assert.equal(editor.panels[0].disposed, false)
+  assert.match(editor.panels[1].webview.html, /Build something great\./)
+  // The new tab's own first report says that its page is drawn: now the first one goes, and its column with it.
+  await report(editor.panels[1], 440)
   assert.deepEqual(editor.calls.slice(before), [[LAYOUT], ["panel", "Preview", 1, true]])
   assert.deepEqual(layout(editor), [[1, ["index.html", "Preview"]]])
   assert.equal(editor.panels[0].disposed, true)
   assert.equal(editor.panels[1].disposed, false)
-  assert.match(editor.panels[1].webview.html, /Build something great\./)
 })
 
 test("with room for two columns they stay, at exactly the least width too", async (t) => {
@@ -131,15 +136,44 @@ test("the window's width is asked once: a later report, as after a reload in a t
   assert.equal(editor.panels[0].disposed, false)
 })
 
-test("after the change a report from the new tab changes nothing", async (t) => {
+test("after the change a later report from the new tab, as after a reload, changes nothing", async (t) => {
   const { editor, start } = starter(t, { tabs: [STOCK] })
   await start()
   await report(editor.panels[0], 220)
+  await report(editor.panels[1], 200)
   const before = editor.calls.length
+  editor.panels[1].receive({ type: "reload" })
   await report(editor.panels[1], 200)
   assert.deepEqual(editor.calls.slice(before), [])
   assert.deepEqual(layout(editor), [[1, ["index.html", "Preview"]]])
   assert.equal(editor.panels.length, 2)
+  assert.equal(editor.panels[1].disposed, false)
+})
+
+test("a new Preview that never draws leaves the first one open: the Preview is never lost", async (t) => {
+  const { editor, start } = starter(t, { tabs: [STOCK] })
+  await start()
+  await report(editor.panels[0], 220)
+  // The new tab is there, and says nothing: no report, however long that lasts.
+  for (let turn = 0; turn < 20; turn++) await new Promise((resolve) => setImmediate(resolve))
+  assert.deepEqual(layout(editor), [[1, ["index.html", "Preview"]], [2, ["Preview"]]])
+  assert.equal(editor.panels[0].disposed, false)
+  // A report of the new tab that is not a width does not count as drawn either.
+  await report(editor.panels[1], NaN)
+  assert.equal(editor.panels[0].disposed, false)
+})
+
+test("a first Preview that somebody closed before the new one drew is not looked for", async (t) => {
+  const logged = []
+  t.mock.method(console, "error", (line) => void logged.push(line))
+  const { editor, start } = starter(t, { tabs: [STOCK] })
+  await start()
+  await report(editor.panels[0], 220)
+  editor.panels[0].dispose()
+  await assert.doesNotReject(report(editor.panels[1], 440))
+  assert.deepEqual(layout(editor), [[1, ["index.html", "Preview"]]])
+  assert.equal(editor.panels[1].disposed, false)
+  assert.deepEqual(logged, [])
 })
 
 // Only a layout that is still exactly what this view opened is changed: whatever somebody did meanwhile is theirs.
@@ -241,7 +275,15 @@ test("a Preview dragged below index.html or into a window of its own, a column s
     three: { orientation: 0, groups: [{ size: 0.3 }, { size: 0.3 }, { size: 0.4 }] },
     // A double click on the index.html tab makes its column large and leaves the Preview its least width.
     oneMadeLarge: { orientation: 0, groups: [{ size: 580 }, { size: 220 }] },
+    // The same double click in a window that was narrow already.
+    oneMadeLargeInANarrowWindow: { orientation: 0, groups: [{ size: 260 }, { size: 220 }] },
+    // The divider dragged 20 px.
+    dividerDragged: { orientation: 0, groups: [{ size: 350 }, { size: 310 }] },
+    justOverAHundredth: { orientation: 0, groups: [{ size: 203 }, { size: 200 }] },
     noSizes: { orientation: 0, groups: [{}, {}] },
+    zeroSizes: { orientation: 0, groups: [{ size: 0 }, { size: 0 }] },
+    sizesAsText: { orientation: 0, groups: [{ size: "220" }, { size: "220" }] },
+    oneSizeMissing: { orientation: 0, groups: [{ size: 220 }, {}] },
     nothing: undefined,
     notALayout: { orientation: 0 },
   }
@@ -262,8 +304,8 @@ test("a Preview dragged below index.html or into a window of its own, a column s
   }
 })
 
-test("the columns' sizes may come in pixels or in shares: two of about one width are the split as it was left", async (t) => {
-  for (const sizes of [[220, 220], [0.5, 0.5], [219, 221]]) {
+test("the columns' sizes may come in pixels or in shares: two of one width, to a hundredth, are the split as the editor made it", async (t) => {
+  for (const sizes of [[220, 220], [0.5, 0.5], [219, 221], [200, 202]]) {
     const { editor, start } = starter(t, { tabs: [STOCK] })
     await start()
     editor.api.executeCommand = async (command) => {
@@ -271,7 +313,8 @@ test("the columns' sizes may come in pixels or in shares: two of about one width
       return { orientation: 0, groups: sizes.map((size) => ({ size })) }
     }
     await report(editor.panels[0], 220)
-    assert.deepEqual(layout(editor), [[1, ["index.html", "Preview"]]], String(sizes))
+    assert.deepEqual(layout(editor), [[1, ["index.html", "Preview"]], [2, ["Preview"]]], String(sizes))
+    assert.equal(editor.panels.length, 2, String(sizes))
   }
 })
 
