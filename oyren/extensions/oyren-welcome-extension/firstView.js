@@ -122,7 +122,7 @@ function healthCheckFile(folder, env, home, doneFile) {
   const proof = path.join(root, "LeanProject", "Basic.lean")
   try {
     if (fs.realpathSync(folder) !== fs.realpathSync(root)) return null
-    if (fs.existsSync(doneFile)) return null
+    if (entryAt(doneFile)) return null
     if (fs.lstatSync(root).isSymbolicLink() || fs.lstatSync(path.dirname(proof)).isSymbolicLink()) return null
     const found = fs.lstatSync(proof)
     if (!found.isFile() || found.size !== HEALTH_CHECK_BYTES) return null
@@ -130,6 +130,16 @@ function healthCheckFile(folder, env, home, doneFile) {
     return digest === HEALTH_CHECK_SHA256 ? proof : null
   } catch {
     return null
+  }
+}
+
+/** Whether anything stands at `file`: a file, a folder, or a link, also one that leads nowhere. Unsure counts as yes. */
+function entryAt(file) {
+  try {
+    fs.lstatSync(file)
+    return true
+  } catch (err) {
+    return err?.code !== "ENOENT"
   }
 }
 
@@ -147,7 +157,13 @@ function tabFiles(input) {
  * A list of diffs always counts: the editor does not name the files of its added and deleted entries.
  */
 function otherFileTab(api, proof) {
-  return allTabs(api).some(({ input }) => Array.isArray(input?.textDiffs) || tabFiles(input).some((file) => file !== proof))
+  return allTabs(api).some((tab) => {
+    const { input } = tab
+    // A tab the editor says nothing about (the settings as JSON beside their page, for one) is somebody's own
+    // too, unless it is the editor's own welcome.
+    if (!input) return !isStockWelcome(tab)
+    return Array.isArray(input.textDiffs) || tabFiles(input).some((file) => file !== proof)
+  })
 }
 
 function infoviewColumn(api) {
@@ -195,7 +211,8 @@ async function leanStart(api, home, env) {
   await closeStockWelcome(api)
   openFramedPage(api, "startHere", column === COLUMN_ONE ? COLUMN_TWO : column)
   fs.mkdirSync(path.dirname(doneFile), { recursive: true })
-  fs.writeFileSync(doneFile, `${JSON.stringify({ v: 1, at: Math.floor(api.now() / 1000) })}\n`)
+  // "wx": only a new file is written, never through a link and never over what is there.
+  fs.writeFileSync(doneFile, `${JSON.stringify({ v: 1, at: Math.floor(api.now() / 1000) })}\n`, { flag: "wx" })
   return true
 }
 

@@ -293,6 +293,7 @@ test("without any one of its conditions the Lean start is today's, with no page 
     ["a merge open", { tabs: [{ label: "merge", input: { base: fileUri("/a"), input1: fileUri("/b"), input2: fileUri("/c"), result: fileUri("/d") } }] }],
     ["a list of diffs open", { tabs: [{ label: "changes", input: { textDiffs: [{ original: fileUri("/a"), modified: fileUri("/b") }] } }] }],
     ["a list of diffs whose files the editor does not name", { tabs: [{ label: "changes", input: { textDiffs: [] } }] }],
+    ["a tab the editor says nothing about", { tabs: [{ label: "settings.json", input: undefined }] }],
     ["Basic.lean is a link", {}, ({ home, basic }) => linked(home, basic)],
     ["LeanProject is a link", {}, ({ home, basic }) => linked(home, path.dirname(basic))],
     ["lean is a link", {}, ({ home, root }) => linked(home, root)],
@@ -332,6 +333,31 @@ test("Basic.lean is read only when it has the health check's length and the view
   assert.ok(reads.includes(other.basic), "the same length: read")
   assert.equal(other.editor.panels.length, 0)
   assert.ok(!fs.existsSync(other.done))
+})
+
+test("a link where the done file goes keeps the page away, and nothing is written through it", async (t) => {
+  const { home, done, editor, start } = lean(t)
+  const target = path.join(home, "elsewhere.txt")
+  fs.mkdirSync(path.dirname(done), { recursive: true })
+  fs.symlinkSync(target, done) // leads nowhere
+  await start()
+  assert.equal(editor.panels.length, 0)
+  assert.ok(!fs.existsSync(target))
+  assert.ok(fs.lstatSync(done).isSymbolicLink())
+})
+
+test("the done file is only ever created: what is there when it is written stays as it is", async (t) => {
+  const { done, editor, start } = lean(t, {
+    infoview: (fake) => {
+      // Something appears where the done file goes while Lean loads, after the gate has looked.
+      fs.mkdirSync(path.dirname(done), { recursive: true })
+      fs.writeFileSync(done, "somebody else's\n")
+      fake.addTab(2, INFOVIEW)
+    },
+  })
+  await start()
+  assert.equal(editor.panels.length, 1)
+  assert.equal(fs.readFileSync(done, "utf8"), "somebody else's\n")
 })
 
 test("once the page has been shown, the done file keeps it away", async (t) => {
@@ -498,14 +524,17 @@ test("an Infoview that opened in column one does not get the page on top of Basi
   assert.deepEqual(editor.calls.at(-1), ["panel", "Start here", 2, true])
 })
 
-test("a failure in the Lean start is today's start; a done file that cannot be written is only logged", async (t) => {
+test("a failure in the Lean start is today's start; where the done file's place cannot be looked at, no page is shown", async (t) => {
   const failing = lean(t)
   failing.editor.api.createPanel = () => { throw new Error("no webview") }
   await failing.start()
   assert.ok(!fs.existsSync(failing.done))
 
+  // With a file where the folder goes, nobody can say that the page was not shown before, and no done file
+  // could be written after it: rather no page than one at every start.
   const blocked = lean(t)
   fs.writeFileSync(path.dirname(blocked.done), "a file where the folder goes")
   await blocked.start()
-  assert.equal(blocked.editor.panels.length, 1)
+  assert.equal(blocked.editor.panels.length, 0)
+  assert.deepEqual(blocked.editor.calls, await leanTodays())
 })
